@@ -57,10 +57,24 @@ export interface ReconcileResponse {
 
 const BASE = '/api/v1';
 
+/** Error returned by the API, with the contract error code (docs/openapi.json) and request ID. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly requestId?: string) {
+    super(message);
+  }
+}
+
 async function handle<T>(res: Response): Promise<T> {
-  const body = await res.json();
-  if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(body?.error?.message ?? `HTTP ${res.status}`, res.status, body?.error?.code, body?.error?.requestId);
   return body as T;
+}
+
+/** A new key per user action; a network retry of the same action must reuse it. */
+export function newIdempotencyKey(): string {
+  // randomUUID exists only in secure contexts (HTTPS or localhost); a LAN http:// address still needs a key.
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function fetchDemoCases(): Promise<DemoCase[]> {
@@ -72,7 +86,7 @@ export async function runDemoCase(id: string): Promise<ReconcileResponse> {
   return handle(await fetch(`${BASE}/demo-cases/${id}/reconcile`, { method: 'POST' }));
 }
 
-export async function uploadDocuments(files: { po?: File; do?: File; invoice?: File }, procurement?: { branchId: string; supplierId: string }): Promise<UploadResponse> {
+export async function uploadDocuments(files: { po?: File; do?: File; invoice?: File }, procurement?: { branchId: string; supplierId: string }, idempotencyKey = newIdempotencyKey()): Promise<UploadResponse> {
   const form = new FormData();
   if (files.po) form.append('po', files.po);
   if (files.do) form.append('do', files.do);
@@ -81,7 +95,7 @@ export async function uploadDocuments(files: { po?: File; do?: File; invoice?: F
     form.append('branchId', procurement.branchId);
     form.append('supplierId', procurement.supplierId);
   }
-  return handle(await fetch(`${BASE}/reconciliations`, { method: 'POST', body: form }));
+  return handle(await fetch(`${BASE}/reconciliations`, { method: 'POST', body: form, headers: { 'Idempotency-Key': idempotencyKey } }));
 }
 
 export interface InvestigatedFinding {
@@ -117,10 +131,11 @@ export interface ReviewResponse {
 export async function submitReview(
   reconciliationId: string,
   body: { auditRunId: string; expectedRevision: number; decision: 'approve' | 'hold'; reviewedBy: string; receiptConfirmed: boolean; note?: string; findingDecisions: Array<{ productKey: string; type: string; status: string; note?: string }> },
+  idempotencyKey = newIdempotencyKey(),
 ): Promise<ReviewResponse> {
   return handle(await fetch(`${BASE}/reconciliations/${reconciliationId}/reviews`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(body),
   }));
 }

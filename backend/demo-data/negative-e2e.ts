@@ -135,10 +135,17 @@ try {
   const audit1 = await (await fetch(`${BASE}/reconciliations/${a.reconciliationId}/reconcile`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
   // Mutate input by re-running audit → new auditRunId invalidates the old one.
   const audit2 = await (await fetch(`${BASE}/reconciliations/${a.reconciliationId}/reconcile`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
-  const stale = await fetch(`${BASE}/reconciliations/${a.reconciliationId}/reviews`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auditRunId: audit1.auditRunId, decision: 'approve', reviewedBy: 'fin' }) });
+  const review = (body: Record<string, unknown>) => fetch(`${BASE}/reconciliations/${a.reconciliationId}/reviews`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: 'approve', reviewedBy: 'fin', ...body }) });
+  const stale = await review({ auditRunId: audit1.auditRunId, expectedRevision: audit2.revision });
   const staleBody = await stale.json();
   check('stale auditRunId approval rejected with 409', stale.status === 409);
-  check('AT08 revision conflict surfaced (STALE_AUDIT_RUN code)', staleBody.error?.code === 'STALE_AUDIT_RUN', `got ${staleBody.error?.code}`);
+  check('AT08 stale audit run surfaced (STALE_AUDIT_RUN code)', staleBody.error?.code === 'STALE_AUDIT_RUN', `got ${staleBody.error?.code}`);
+  const oldRevision = await review({ auditRunId: audit2.auditRunId, expectedRevision: audit1.revision });
+  const oldBody = await oldRevision.json();
+  check('AT08 old revision approval → 409 REVISION_CONFLICT with current revision',
+    oldRevision.status === 409 && oldBody.error?.code === 'REVISION_CONFLICT' && oldBody.error?.details?.currentRevision === audit2.revision, JSON.stringify(oldBody));
+  const noRevision = await review({ auditRunId: audit2.auditRunId });
+  check('approval without expectedRevision → 400 VALIDATION_ERROR', noRevision.status === 400);
 
   // ── 6. Cross-tenant access simulation: record ids are namespaced per store;
   // a made-up id must 404, never leak another record. ──

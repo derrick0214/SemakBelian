@@ -78,19 +78,23 @@ function json(pathName, method, obj) {
     const prevMiss = await req(`/api/v1/reconciliations/REC-XXX/documents/po/preview`, 'GET', {}, null);
     check('preview on unknown id → 404', prevMiss.s === 404);
 
-    // 4. Correct a field: fix invoice quantity typo 36 → 35 (creates diff)
+    // 4. Correct the invoice line: quantity 36 → 35 BTL and amount RM1440 → RM1400 (35 × RM40).
+    // Correcting only the quantity would leave a genuine CALCULATION_MISMATCH on the line.
     const patched = await json(`/api/v1/reconciliations/${id}/inputs`, 'PATCH', {
-      changedBy: 'fin-1',
-      changes: [{ role: 'invoice', lineNumber: 1, field: 'quantity', value: '35', reason: 'typo correction' }],
+      expectedRevision: up.j.revision, changedBy: 'fin-1',
+      changes: [
+        { role: 'invoice', lineNumber: 1, field: 'quantity', value: '35', reason: 'typo correction' },
+        { role: 'invoice', lineNumber: 1, field: 'netAmount', value: '1400.00', reason: 'typo correction' },
+      ],
     });
     check('PATCH inputs: applied, version bumped, history kept',
-      patched.s === 200 && patched.j.inputVersion === 2 && patched.j.changes.length === 1 && patched.j.changes[0].oldValue === '36');
+      patched.s === 200 && patched.j.inputVersion === 2 && patched.j.changes.length === 2 && patched.j.changes[0].oldValue === '36');
     check('re-match after correction: quantity diff 1 BTL flagged (no conversion yet → still UNIT_MISMATCH)',
       patched.j.snapshot.findings.some((f) => f.type === 'UNIT_MISMATCH'));
 
     // 5. Confirm conversion 1 CTN = 12 BTL
     const conv = await json(`/api/v1/reconciliations/${id}/conversions`, 'POST', {
-      productKey: 'Cooking Oil 5L', fromUnit: 'CTN', toUnit: 'BTL', numerator: '12', denominator: '1', confirmedBy: 'fin-1',
+      expectedRevision: patched.j.revision, productKey: 'Cooking Oil 5L', fromUnit: 'CTN', toUnit: 'BTL', numerator: '12', denominator: '1', confirmedBy: 'fin-1',
     });
     check('conversion confirmed → re-matched with conversion applied',
       conv.s === 200 && conv.j.conversions['Cooking Oil 5L'] && conv.j.snapshot.comparableLineCount === 1);
@@ -101,11 +105,11 @@ function json(pathName, method, obj) {
 
     // 6. Validation errors
     const badField = await json(`/api/v1/reconciliations/${id}/inputs`, 'PATCH', {
-      changedBy: 'fin-1', changes: [{ role: 'invoice', lineNumber: 1, field: 'secretField', value: 'x' }],
+      expectedRevision: conv.j.revision, changedBy: 'fin-1', changes: [{ role: 'invoice', lineNumber: 1, field: 'secretField', value: 'x' }],
     });
     check('invalid correction field → 400', badField.s === 400);
     const badDen = await json(`/api/v1/reconciliations/${id}/conversions`, 'POST', {
-      productKey: 'X', fromUnit: 'A', toUnit: 'B', numerator: '1', denominator: '0', confirmedBy: 'fin',
+      expectedRevision: conv.j.revision, productKey: 'X', fromUnit: 'A', toUnit: 'B', numerator: '1', denominator: '0', confirmedBy: 'fin',
     });
     check('denominator 0 rejected → 400 (contract §3)', badDen.s === 400);
 

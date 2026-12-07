@@ -12,11 +12,13 @@ import { validateUpload, upload, MAX_FILE_SIZE } from '../services/upload.servic
 import type { DocumentRole } from '../../../shared/types/reconciliation.js';
 import { observationFromLine, comparePrices, PRICE_RULE_VERSION, type PriceObservation } from '../agents/intelligence.price.js';
 import { startTask, logTool, finishTask, listTasks } from '../services/agent-task-log.service.js';
+import { idempotent } from '../services/idempotency.service.js';
 
 /**
  * Reconciliation API (implementation-contract.md §5).
- * In-memory store for V1 demo; PostgreSQL + Supabase wiring lands with
- * the audit/finance endpoints. Every mutating call uses Idempotency-Key.
+ * The published contract for these routes is docs/openapi.json.
+ * Writes accept an optional Idempotency-Key (see idempotency.service.ts) and
+ * record writes carry expectedRevision; a stale revision returns 409 REVISION_CONFLICT.
  */
 const router = Router();
 type ExtractionSummary = Pick<ExtractionResult, 'documentNumber' | 'poReference' | 'documentDate' | 'missingFields' | 'needsManualReview' | 'source'> & {
@@ -68,7 +70,22 @@ function isoPurchaseDate(value: string | null | undefined) {
 }
 
 function error(res: Response, status: number, code: string, message: string, details?: unknown) {
-  return res.status(status).json({ error: { code, message, requestId: 'v1-local', ...(details ? { details } : {}) } });
+  return res.status(status).json({ error: { code, message, requestId: res.locals.requestId, ...(details ? { details } : {}) } });
+}
+
+/** Rejects a write that was prepared against an older version of the record. */
+function revisionMismatch(res: Response, rec: StoredReconciliation, expectedRevision: unknown, required: boolean, action: string) {
+  if (expectedRevision === undefined && !required) return false;
+  if (!Number.isInteger(expectedRevision) || (expectedRevision as number) < 1) {
+    error(res, 400, 'VALIDATION_ERROR', 'expectedRevision must be the record revision you last read');
+    return true;
+  }
+  if (expectedRevision !== rec.revision) {
+    error(res, 409, 'REVISION_CONFLICT', `This record changed since you read it. Refresh before ${action}.`,
+      { currentRevision: rec.revision, currentStatus: rec.status });
+    return true;
+  }
+  return false;
 }
 
 function recalculate(rec: StoredReconciliation, input: ReconciliationInput) {
@@ -155,7 +172,7 @@ router.post('/reconciliations', upload.fields([
   { name: 'po', maxCount: 1 },
   { name: 'do', maxCount: 1 },
   { name: 'invoice', maxCount: 1 },
-]), async (req, res) => {
+]), idempotent, async (req, res) => {
   const files = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
   const provided = Object.entries(files);
   if (provided.length === 0) {
@@ -238,18 +255,18 @@ router.get('/reconciliations/:id/documents/:role/preview', (req, res) => {
 // PATCH /reconciliations/:id/inputs — correct extraction fields.
 // Original values are never overwritten: every change appends to inputChanges
 // and bumps inputVersion so audit runs reference the exact corrected data.
-router.patch('/reconciliations/:id/inputs', (req, res) => {
+router.patch('/reconciliations/:id/inputs', idempotent, (req, res) => {
   const rec = findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'editing')) return;
   if (!rec.input) return error(res, 409, 'NO_VALID_INPUT', 'No extracted input to correct');
   if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
-  const { changedBy, changes, expectedRevision } = req.body as {
+  const { changedBy, changes } = req.body as {
     changedBy?: string;
     expectedRevision?: number;
     changes?: Array<{ role: 'po' | 'do' | 'invoice'; lineNumber: number; field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName'; value: string | null; reason?: string }>;
   };
   if (typeof changedBy !== 'string' || !changedBy.trim()) return error(res, 400, 'VALIDATION_ERROR', 'changedBy is required');
-  if (expectedRevision !== undefined && expectedRevision !== rec.revision) return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before editing');
   if (!Array.isArray(changes) || changes.length === 0) {
     return error(res, 400, 'VALIDATION_ERROR', 'changes array is required');
   }
@@ -308,15 +325,14 @@ router.patch('/reconciliations/:id/inputs', (req, res) => {
 // POST /reconciliations/:id/conversions — finance confirms a packaging
 // conversion (e.g. 1 CTN = 12 BTL). Confirmed conversions let the engine
 // compare lines that were previously flagged UNIT_MISMATCH.
-router.post('/reconciliations/:id/conversions', (req, res) => {
+router.post('/reconciliations/:id/conversions', idempotent, (req, res) => {
   const rec = findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'editing')) return;
   if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
-  const { productKey, fromUnit, toUnit, numerator, denominator, confirmedBy, expectedRevision } = req.body as {
+  const { productKey, fromUnit, toUnit, numerator, denominator, confirmedBy } = req.body as {
     productKey?: string; fromUnit?: string; toUnit?: string; numerator?: string; denominator?: string; confirmedBy?: string;
-    expectedRevision?: number;
   };
-  if (expectedRevision !== undefined && expectedRevision !== rec.revision) return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before editing');
   if (!productKey || !fromUnit || !toUnit || !numerator || !denominator || !confirmedBy ||
       [productKey, fromUnit, toUnit, numerator, denominator, confirmedBy].some((value) => typeof value !== 'string' || !value.trim())) {
     return error(res, 400, 'VALIDATION_ERROR', 'productKey, fromUnit, toUnit, numerator, denominator, confirmedBy are required');
@@ -333,9 +349,10 @@ router.post('/reconciliations/:id/conversions', (req, res) => {
 });
 
 // POST /reconciliations/:id/reconcile — run audit on current stored input.
-router.post('/reconciliations/:id/reconcile', (req, res) => {
+router.post('/reconciliations/:id/reconcile', idempotent, (req, res) => {
   const rec = findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (revisionMismatch(res, rec, req.body?.expectedRevision, false, 'running the audit')) return;
   if (!rec.input || rec.status === 'extracting' || rec.status === 'failed') {
     return error(res, 409, 'NO_VALID_INPUT', 'Finish document extraction before running the audit');
   }
@@ -369,16 +386,16 @@ router.post('/reconciliations/:id/reconcile', (req, res) => {
 });
 
 // POST /reconciliations/:id/reviews — finance decision bound to the current audit run.
-router.post('/reconciliations/:id/reviews', (req, res) => {
+router.post('/reconciliations/:id/reviews', idempotent, (req, res) => {
   const rec = findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'reviewing')) return;
   if (rec.status !== 'finance_review') return error(res, 409, 'INVALID_STATE', `Cannot review a reconciliation in status "${rec.status}"`);
-  const { auditRunId, decision, reviewedBy, note, findingDecisions, expectedRevision, receiptConfirmed } = req.body as {
+  const { auditRunId, decision, reviewedBy, note, findingDecisions, receiptConfirmed } = req.body as {
     auditRunId?: string;
     decision?: 'approve' | 'hold';
     reviewedBy?: string;
     note?: string;
-    expectedRevision?: number;
     receiptConfirmed?: boolean;
     findingDecisions?: Array<{ productKey: string; type: string; status: string; note?: string }>;
   };
@@ -386,7 +403,7 @@ router.post('/reconciliations/:id/reviews', (req, res) => {
     return error(res, 400, 'VALIDATION_ERROR', 'decision must be "approve" or "hold"');
   }
   if (typeof reviewedBy !== 'string' || !reviewedBy.trim()) return error(res, 400, 'VALIDATION_ERROR', 'reviewedBy is required');
-  if (expectedRevision !== undefined && expectedRevision !== rec.revision) return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before approving');
+  if (note !== undefined && typeof note !== 'string') return error(res, 400, 'VALIDATION_ERROR', 'note must be text');
   // Optimistic concurrency: review must target the current snapshot.
   if (auditRunId !== rec.auditRunId) {
     return error(res, 409, 'STALE_AUDIT_RUN', 'Review references an outdated audit run; refresh and resubmit against the current snapshot');
@@ -514,13 +531,11 @@ router.get('/reconciliations/:id/export', (req, res) => {
 });
 
 // POST /reconciliations/:id/retry — recover a failed record, keeping valid inputs.
-router.post('/reconciliations/:id/retry', async (req, res) => {
+router.post('/reconciliations/:id/retry', idempotent, async (req, res) => {
   const rec = findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'retrying')) return;
   if (rec.status !== 'failed') return error(res, 409, 'INVALID_STATE', 'Only failed reconciliations can be retried');
-  if (req.body?.expectedRevision !== undefined && req.body.expectedRevision !== rec.revision) {
-    return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before retrying');
-  }
   rec.status = 'extracting';
   rec.revision += 1;
   await extractDocuments(rec);

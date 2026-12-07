@@ -31,4 +31,23 @@ After compiling, run `node backend/demo-data/verify-persistence.mjs` to test two
 
 To verify a separate PostgreSQL server, run `DATABASE_URL=postgres://user:password@host:5432/database node backend/demo-data/verify-postgres.mjs` after building. Managed providers usually need `?sslmode=require` at the end of the URL. The script creates two synthetic workspaces with fresh IDs, uploads the three sample PDFs, checks the RM180 difference, hold, CSV, approval, duplicate-invoice block and price history, then restarts the app and checks that records, original PDFs, CSV and prices are recovered and that neither workspace can open the other's data. It deletes its two workspaces at the end unless `KEEP_VERIFY_DATA=1` is set. Set `RESTART_DATABASE_COMMAND` to a shell command that restarts PostgreSQL to also check that the running app reconnects.
 
-A dedicated PostgreSQL instance, per-user roles, and private object storage still need deployment work and validation before using real supplier documents. The OpenAPI file is the target interface and the local frontend calls the prototype routes.
+A dedicated PostgreSQL instance, per-user roles, and private object storage still need deployment work and validation before using real supplier documents.
+
+## API contract
+
+`docs/openapi.json` describes the API the server implements, including the error code table and the typical call sequence. Build against it. The earlier target design is kept in `docs/openapi-target.json`.
+
+- Every record write except upload and audit requires `expectedRevision`, the `revision` you last read. An old revision returns `409 REVISION_CONFLICT` with the current revision and status.
+- Write endpoints accept an optional `Idempotency-Key` header. A retry with the same key and request returns the first response with `Idempotent-Replayed: true`; the same key with a different request returns `409 IDEMPOTENCY_KEY_REUSED`.
+- Every error has `code`, `message` and `requestId`, and every response carries `X-Request-Id`.
+
+## Checks
+
+After `npm run build`:
+
+```sh
+npm run verify            # contract, PGlite persistence and release checks
+npm run verify:postgres   # needs DATABASE_URL, see above
+```
+
+`npm run verify:contract` checks that every route is documented and that every status, error code and response body matches `docs/openapi.json`, including replayed and conflicting writes and five concurrent edits.

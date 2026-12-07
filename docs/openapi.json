@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SemakBelian API",
-    "version": "0.1.0",
-    "description": "Implementation contract for the first procurement reconciliation workflow. Examples describe planned behavior and use synthetic data."
+    "version": "1.0.0",
+    "description": "The API the SemakBelian server implements today. `npm run verify:contract` checks real responses against this file. The earlier target design is kept in docs/openapi-target.json.\n\n## Sign-in\nDemo mode (no database configured) needs no sign-in. Workspace mode needs a workspace token as `Authorization: Bearer <token>`, or the `semak_workspace` cookie from `POST /session`. A record from another workspace answers 404, never 403.\n\n## Writes, revisions and retries\nEvery record write except upload and audit requires `expectedRevision`, the `revision` you last read. If the record changed, the server answers `409 REVISION_CONFLICT` with `details.currentRevision` and `details.currentStatus`; reload with GET and retry. Two writes to the same workspace at the same moment can also produce `409 STATE_CONFLICT`; retry it.\n\nWrite endpoints accept an optional `Idempotency-Key` header. Retrying with the same key and the same request returns the first successful response again, with `Idempotent-Replayed: true`, and changes nothing. The same key with a different request returns `409 IDEMPOTENCY_KEY_REUSED`. Keys are kept per workspace and endpoint; the last 500 are kept. Errors are not stored, so a failed request can be retried with the same key.\n\n## Errors\nEvery error body is `{ \"error\": { \"code\", \"message\", \"requestId\", \"details?\" } }`. Every /api/v1 response carries `X-Request-Id`.\n\n| HTTP | code | Meaning |\n|---|---|---|\n| 400 | VALIDATION_ERROR | A field is missing or invalid. |\n| 400 | FILE_REJECTED | The file is not a real PDF, JPEG or PNG. |\n| 401 | UNAUTHENTICATED | Missing or invalid workspace token. |\n| 404 | NOT_FOUND | Unknown record, line, document or endpoint, or a record in another workspace. |\n| 409 | REVISION_CONFLICT | The record changed since you read it. |\n| 409 | STATE_CONFLICT | Another write to the workspace finished first. Retry. |\n| 409 | IDEMPOTENCY_KEY_REUSED | The key was used for a different request. |\n| 409 | INVALID_STATE | The record is not in a status that allows this action. |\n| 409 | READ_ONLY | Approved records cannot change. |\n| 409 | NO_VALID_INPUT | Extraction has not produced input yet, or failed. |\n| 409 | NO_SNAPSHOT | Run the audit before exporting. |\n| 409 | STALE_AUDIT_RUN | The review names an older audit run. |\n| 409 | UNRESOLVED_FINDINGS | Approval needs every finding explained with a note, comparable lines and no unmatched lines. |\n| 409 | DOCUMENT_EVIDENCE_MISSING | A document number or readable page is missing. |\n| 409 | PO_REFERENCE_MISMATCH | The DO or invoice cites another PO. |\n| 409 | RECEIPT_UNCONFIRMED | Approval needs receiptConfirmed: true. |\n| 409 | DUPLICATE_INVOICE | This supplier invoice number is already approved in the workspace. |\n| 413 | FILE_TOO_LARGE | A file is over 10 MB. |\n| 500 | INTERNAL_ERROR | Unexpected server error. Report the requestId. |\n\n## Typical flow\n1. `POST /reconciliations` with po, do, invoice → `reconciliationId`, `revision`.\n2. Optional: `PATCH /reconciliations/{id}/inputs` and `POST /reconciliations/{id}/conversions`, each with the latest `expectedRevision`.\n3. `POST /reconciliations/{id}/reconcile` → `auditRunId`, `revision`, findings.\n4. `POST /reconciliations/{id}/reviews` with that `auditRunId` and `revision` as `expectedRevision`.\n5. `GET /reconciliations/{id}/export` for the CSV."
   },
   "servers": [
     {
@@ -11,15 +11,321 @@
     }
   ],
   "security": [
+    {},
     {
       "bearerAuth": []
+    },
+    {
+      "cookieAuth": []
     }
   ],
   "paths": {
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Health check for the load balancer",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Service is up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "service",
+                    "version"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session": {
+      "get": {
+        "operationId": "getSession",
+        "summary": "Whether sign-in is required and which workspace the caller is in",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "workspace is null when not signed in; \"demo\" in demo mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "signIn",
+        "summary": "Sign in with a workspace token and receive an HttpOnly cookie",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "token"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in. Sets the semak_workspace cookie.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid token, or the server runs in demo mode. Codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "signOut",
+        "summary": "Clear the session cookie",
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "Signed out."
+          }
+        }
+      }
+    },
+    "/demo-cases": {
+      "get": {
+        "operationId": "listDemoCases",
+        "summary": "Fixed synthetic cases for the simulator",
+        "responses": {
+          "200": {
+            "description": "Cases.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "cases"
+                  ],
+                  "properties": {
+                    "cases": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "id",
+                          "name",
+                          "expectation"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "expectation": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          }
+        }
+      }
+    },
+    "/demo-cases/{caseId}/reconcile": {
+      "post": {
+        "operationId": "runDemoCase",
+        "summary": "Run the rule engine on a fixed synthetic case (read-only)",
+        "parameters": [
+          {
+            "name": "caseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "caseId",
+                    "expectation",
+                    "ruleVersion",
+                    "snapshot"
+                  ],
+                  "properties": {
+                    "caseId": {
+                      "type": "string"
+                    },
+                    "expectation": {
+                      "type": "string"
+                    },
+                    "ruleVersion": {
+                      "type": "string"
+                    },
+                    "snapshot": {
+                      "$ref": "#/components/schemas/Snapshot"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/reconcile": {
+      "post": {
+        "operationId": "reconcileStructured",
+        "summary": "Run the rule engine on structured lines without saving anything",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconciliationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ruleVersion",
+                    "snapshot"
+                  ],
+                  "properties": {
+                    "ruleVersion": {
+                      "type": "string"
+                    },
+                    "snapshot": {
+                      "$ref": "#/components/schemas/Snapshot"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing line arrays. Codes: `VALIDATION_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          }
+        }
+      }
+    },
     "/reconciliations": {
+      "get": {
+        "operationId": "listReconciliations",
+        "summary": "The 30 most recent reconciliations in the workspace",
+        "responses": {
+          "200": {
+            "description": "Newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "records"
+                  ],
+                  "properties": {
+                    "records": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ReconciliationSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          }
+        }
+      },
       "post": {
         "operationId": "createReconciliation",
-        "summary": "Upload one PO, one signed DO and one invoice",
+        "summary": "Upload a PO, signed DO and supplier invoice; extraction runs before the response",
+        "description": "Send at least one of po, do, invoice; send all three for a reconciliation that can be approved. Each file is PDF, JPEG or PNG, at most 10 MB; content is checked, not the extension. Without Idempotency-Key each call creates a new record; uploading the same invoice twice is allowed, but only one can be approved (DUPLICATE_INVOICE).",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -30,7 +336,31 @@
           "content": {
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/Upload"
+                "type": "object",
+                "properties": {
+                  "po": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "do": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "invoice": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "branchId": {
+                    "type": "string",
+                    "maxLength": 80,
+                    "description": "Required in workspace mode. Ignored in demo mode."
+                  },
+                  "supplierId": {
+                    "type": "string",
+                    "maxLength": 80,
+                    "description": "Required in workspace mode. Ignored in demo mode."
+                  }
+                }
               },
               "encoding": {
                 "po": {
@@ -48,17 +378,26 @@
         },
         "responses": {
           "202": {
-            "description": "Files accepted and extraction enqueued.",
+            "description": "Record created. status is input_review, or failed when a file could not be read (retry it).",
+            "headers": {
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Accepted"
-                },
-                "example": {
-                  "id": "00000000-0000-4000-8000-000000000001",
-                  "status": "extracting",
-                  "revision": 1,
-                  "taskId": "00000000-0000-4000-8000-000000000005"
+                  "$ref": "#/components/schemas/UploadResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No file, unknown field, missing branch or supplier, or a file that is not a real PDF, JPEG or PNG. Codes: `VALIDATION_ERROR`, `FILE_REJECTED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -66,17 +405,18 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Key reused for different files, or a concurrent write to the workspace. Codes: `IDEMPOTENCY_KEY_REUSED`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "413": {
-            "description": "Upload exceeds the deployment limit.",
+            "description": "A file is over 10 MB. Codes: `FILE_TOO_LARGE`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -84,258 +424,26 @@
                 }
               }
             }
-          },
-          "415": {
-            "description": "Unsupported document format.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "422": {
-            "$ref": "#/components/responses/InvalidInput"
           }
         }
       }
     },
     "/reconciliations/{id}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/ReconciliationId"
-        }
-      ],
       "get": {
         "operationId": "getReconciliation",
-        "summary": "Read state, evidence, current findings and price analysis",
+        "summary": "Full record: inputs, evidence, snapshot, audit run and review",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Current reconciliation state.",
+            "description": "Record.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Reconciliation"
-                },
-                "example": {
-                  "id": "00000000-0000-4000-8000-000000000001",
-                  "branchId": "00000000-0000-4000-8000-000000000002",
-                  "supplierId": "00000000-0000-4000-8000-000000000003",
-                  "dataset": "demo",
-                  "status": "finance_review",
-                  "revision": 6,
-                  "inputVersion": 1,
-                  "documents": [
-                    {
-                      "id": "00000000-0000-4000-8000-000000000041",
-                      "role": "po",
-                      "fileName": "PO-1001.pdf",
-                      "documentNumber": "PO-1001",
-                      "supplierName": "Example Food Supplies",
-                      "poReference": "PO-1001",
-                      "documentDate": "2026-12-01",
-                      "currency": "MYR",
-                      "receiptVerified": null,
-                      "previewUrl": null,
-                      "lines": [
-                        {
-                          "id": "00000000-0000-4000-8000-000000000021",
-                          "lineNumber": 1,
-                          "rawName": "Cooking Oil 5L",
-                          "supplierSku": "OIL-5L",
-                          "productId": "00000000-0000-4000-8000-000000000060",
-                          "quantity": "20",
-                          "unit": "CTN",
-                          "unitPrice": "40.00",
-                          "netAmount": null,
-                          "evidenceIds": [
-                            "00000000-0000-4000-8000-000000000031",
-                            "00000000-0000-4000-8000-000000000034"
-                          ]
-                        }
-                      ],
-                      "evidence": [
-                        {
-                          "id": "00000000-0000-4000-8000-000000000031",
-                          "documentId": "00000000-0000-4000-8000-000000000041",
-                          "lineId": "00000000-0000-4000-8000-000000000021",
-                          "page": 1,
-                          "field": "quantity",
-                          "excerpt": "20 CTN"
-                        },
-                        {
-                          "id": "00000000-0000-4000-8000-000000000034",
-                          "documentId": "00000000-0000-4000-8000-000000000041",
-                          "lineId": "00000000-0000-4000-8000-000000000021",
-                          "page": 1,
-                          "field": "unitPrice",
-                          "excerpt": "RM 40.00 per CTN"
-                        }
-                      ]
-                    },
-                    {
-                      "id": "00000000-0000-4000-8000-000000000042",
-                      "role": "do",
-                      "fileName": "DO-1001.pdf",
-                      "documentNumber": "DO-1001",
-                      "supplierName": "Example Food Supplies",
-                      "poReference": "PO-1001",
-                      "documentDate": "2026-12-02",
-                      "currency": "MYR",
-                      "receiptVerified": true,
-                      "previewUrl": null,
-                      "lines": [
-                        {
-                          "id": "00000000-0000-4000-8000-000000000022",
-                          "lineNumber": 1,
-                          "rawName": "Cooking Oil 5L",
-                          "supplierSku": "OIL-5L",
-                          "productId": "00000000-0000-4000-8000-000000000060",
-                          "quantity": "18",
-                          "unit": "CTN",
-                          "unitPrice": null,
-                          "netAmount": null,
-                          "evidenceIds": [
-                            "00000000-0000-4000-8000-000000000032"
-                          ]
-                        }
-                      ],
-                      "evidence": [
-                        {
-                          "id": "00000000-0000-4000-8000-000000000032",
-                          "documentId": "00000000-0000-4000-8000-000000000042",
-                          "lineId": "00000000-0000-4000-8000-000000000022",
-                          "page": 1,
-                          "field": "quantity",
-                          "excerpt": "18 CTN"
-                        }
-                      ]
-                    },
-                    {
-                      "id": "00000000-0000-4000-8000-000000000043",
-                      "role": "invoice",
-                      "fileName": "INV-1001.pdf",
-                      "documentNumber": "INV-1001",
-                      "supplierName": "Example Food Supplies",
-                      "poReference": "PO-1001",
-                      "documentDate": "2026-12-03",
-                      "currency": "MYR",
-                      "receiptVerified": null,
-                      "previewUrl": null,
-                      "lines": [
-                        {
-                          "id": "00000000-0000-4000-8000-000000000023",
-                          "lineNumber": 1,
-                          "rawName": "Cooking Oil 5L",
-                          "supplierSku": "OIL-5L",
-                          "productId": "00000000-0000-4000-8000-000000000060",
-                          "quantity": "20",
-                          "unit": "CTN",
-                          "unitPrice": "45.00",
-                          "netAmount": null,
-                          "evidenceIds": [
-                            "00000000-0000-4000-8000-000000000033",
-                            "00000000-0000-4000-8000-000000000035"
-                          ]
-                        }
-                      ],
-                      "evidence": [
-                        {
-                          "id": "00000000-0000-4000-8000-000000000033",
-                          "documentId": "00000000-0000-4000-8000-000000000043",
-                          "lineId": "00000000-0000-4000-8000-000000000023",
-                          "page": 1,
-                          "field": "quantity",
-                          "excerpt": "20 CTN"
-                        },
-                        {
-                          "id": "00000000-0000-4000-8000-000000000035",
-                          "documentId": "00000000-0000-4000-8000-000000000043",
-                          "lineId": "00000000-0000-4000-8000-000000000023",
-                          "page": 1,
-                          "field": "unitPrice",
-                          "excerpt": "RM 45.00 per CTN"
-                        }
-                      ]
-                    }
-                  ],
-                  "blockers": [],
-                  "auditRun": {
-                    "id": "00000000-0000-4000-8000-000000000009",
-                    "inputVersion": 1,
-                    "ruleVersion": "v1",
-                    "currency": "MYR",
-                    "referenceAmount": "720.00",
-                    "invoiceAmount": "900.00",
-                    "quantityDifferenceAmount": "90.00",
-                    "priceDifferenceAmount": "90.00",
-                    "netDifference": "180.00",
-                    "hasUnpricedLines": false,
-                    "findings": [
-                      {
-                        "id": "00000000-0000-4000-8000-000000000010",
-                        "type": "quantity_overbilled",
-                        "lineIds": [
-                          "00000000-0000-4000-8000-000000000021",
-                          "00000000-0000-4000-8000-000000000022",
-                          "00000000-0000-4000-8000-000000000023"
-                        ],
-                        "evidenceIds": [
-                          "00000000-0000-4000-8000-000000000031",
-                          "00000000-0000-4000-8000-000000000032",
-                          "00000000-0000-4000-8000-000000000033"
-                        ],
-                        "missingEvidence": [],
-                        "description": "Invoice quantity exceeds the confirmed receipt by 2 cartons.",
-                        "quantityDifference": "2",
-                        "unitPriceDifference": null,
-                        "amount": "90.00"
-                      },
-                      {
-                        "id": "00000000-0000-4000-8000-000000000011",
-                        "type": "unit_price_difference",
-                        "lineIds": [
-                          "00000000-0000-4000-8000-000000000021",
-                          "00000000-0000-4000-8000-000000000022",
-                          "00000000-0000-4000-8000-000000000023"
-                        ],
-                        "evidenceIds": [
-                          "00000000-0000-4000-8000-000000000034",
-                          "00000000-0000-4000-8000-000000000032",
-                          "00000000-0000-4000-8000-000000000035"
-                        ],
-                        "missingEvidence": [],
-                        "description": "Invoice price is RM5 per carton above the agreed price for 18 received cartons.",
-                        "quantityDifference": null,
-                        "unitPriceDifference": "5",
-                        "amount": "90.00"
-                      }
-                    ]
-                  },
-                  "latestReview": null,
-                  "agentEvents": [
-                    {
-                      "id": "00000000-0000-4000-8000-000000000070",
-                      "taskId": "00000000-0000-4000-8000-000000000071",
-                      "agent": "audit",
-                      "toolName": "run_three_way_matching",
-                      "result": "succeeded",
-                      "summary": "Two discrepancies found.",
-                      "evidenceIds": [
-                        "00000000-0000-4000-8000-000000000031",
-                        "00000000-0000-4000-8000-000000000032",
-                        "00000000-0000-4000-8000-000000000033",
-                        "00000000-0000-4000-8000-000000000034",
-                        "00000000-0000-4000-8000-000000000035"
-                      ],
-                      "createdAt": "2026-12-04T02:00:00Z"
-                    }
-                  ],
-                  "priceAnalysis": {
-                    "status": "not_started",
-                    "insights": []
-                  }
                 }
               }
             }
@@ -343,31 +451,70 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/reconciliations/{id}/documents/{role}/preview": {
+      "get": {
+        "operationId": "previewDocument",
+        "summary": "The original uploaded file",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          },
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DocumentRole"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original bytes, served inline.",
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "422": {
-            "$ref": "#/components/responses/InvalidInput"
           }
         }
       }
     },
     "/reconciliations/{id}/inputs": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/ReconciliationId"
-        }
-      ],
       "patch": {
         "operationId": "updateInputs",
-        "summary": "Save corrected fields or submit inputs for audit",
+        "summary": "Correct extracted line fields; history is kept and the audit is cleared",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
           }
@@ -377,41 +524,136 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/InputPatch"
-              },
-              "example": {
-                "expectedRevision": 4,
-                "action": "submit",
-                "edits": [
-                  {
-                    "scope": "line",
-                    "lineId": "00000000-0000-4000-8000-000000000022",
-                    "field": "quantity",
-                    "value": "18",
-                    "reason": "The signed delivery order shows 18 cartons."
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedRevision",
+                  "changedBy",
+                  "changes"
+                ],
+                "properties": {
+                  "expectedRevision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "changedBy": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "changes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "role",
+                        "lineNumber",
+                        "field",
+                        "value"
+                      ],
+                      "properties": {
+                        "role": {
+                          "$ref": "#/components/schemas/DocumentRole"
+                        },
+                        "lineNumber": {
+                          "type": "integer"
+                        },
+                        "field": {
+                          "type": "string",
+                          "enum": [
+                            "quantity",
+                            "unitPrice",
+                            "netAmount",
+                            "unit",
+                            "rawName"
+                          ]
+                        },
+                        "value": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "description": "Non-negative decimal for quantity, unitPrice and netAmount."
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      }
+                    }
                   }
-                ]
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Draft saved.",
+            "description": "Corrected. status returns to input_review.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Accepted"
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "reconciliationId",
+                    "status",
+                    "revision",
+                    "inputVersion",
+                    "applied",
+                    "changes",
+                    "snapshot"
+                  ],
+                  "properties": {
+                    "reconciliationId": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/Status"
+                    },
+                    "revision": {
+                      "type": "integer"
+                    },
+                    "inputVersion": {
+                      "type": "integer"
+                    },
+                    "applied": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "changes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/InputChange"
+                      }
+                    },
+                    "snapshot": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/Snapshot"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
           },
-          "202": {
-            "description": "Inputs submitted and audit enqueued.",
+          "400": {
+            "description": "Missing or invalid fields. Codes: `VALIDATION_ERROR`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Accepted"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -419,32 +661,240 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
+          "404": {
+            "description": "Unknown record or line. Codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision, nothing extracted yet, or record approved. Codes: `REVISION_CONFLICT`, `NO_VALID_INPUT`, `READ_ONLY`, `IDEMPOTENCY_KEY_REUSED`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reconciliations/{id}/conversions": {
+      "post": {
+        "operationId": "confirmConversion",
+        "summary": "Finance confirms a packaging conversion, e.g. 1 CTN = 12 BTL",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedRevision",
+                  "productKey",
+                  "fromUnit",
+                  "toUnit",
+                  "numerator",
+                  "denominator",
+                  "confirmedBy"
+                ],
+                "properties": {
+                  "expectedRevision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "productKey": {
+                    "type": "string"
+                  },
+                  "fromUnit": {
+                    "type": "string"
+                  },
+                  "toUnit": {
+                    "type": "string"
+                  },
+                  "numerator": {
+                    "type": "string",
+                    "pattern": "^[1-9]\\d{0,14}$",
+                    "description": "1 fromUnit = numerator/denominator toUnit."
+                  },
+                  "denominator": {
+                    "type": "string",
+                    "pattern": "^[1-9]\\d{0,14}$"
+                  },
+                  "confirmedBy": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved and the snapshot recalculated. status returns to input_review.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "reconciliationId",
+                    "revision",
+                    "conversions",
+                    "snapshot"
+                  ],
+                  "properties": {
+                    "reconciliationId": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "integer"
+                    },
+                    "conversions": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "#/components/schemas/Conversion"
+                      }
+                    },
+                    "snapshot": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/Snapshot"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing fields, zero or non-integer proportion, or the same unit twice. Codes: `VALIDATION_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "Stale revision or record approved. Codes: `REVISION_CONFLICT`, `READ_ONLY`, `IDEMPOTENCY_KEY_REUSED`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reconciliations/{id}/reconcile": {
+      "post": {
+        "operationId": "runAudit",
+        "summary": "Run the three-way match and the Audit Agent on the current inputs",
+        "description": "Each call creates a new auditRunId and invalidates reviews prepared against the previous one.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
           },
-          "422": {
-            "$ref": "#/components/responses/InvalidInput"
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [],
+                "properties": {
+                  "expectedRevision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional. Checked when sent."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Audit run. status is finance_review.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "expectedRevision is not a positive integer. Codes: `VALIDATION_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Extraction not finished or failed, record approved, or stale revision. Codes: `NO_VALID_INPUT`, `READ_ONLY`, `REVISION_CONFLICT`, `IDEMPOTENCY_KEY_REUSED`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
     },
     "/reconciliations/{id}/reviews": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/ReconciliationId"
-        }
-      ],
       "post": {
         "operationId": "reviewReconciliation",
-        "summary": "Approve a verified audit or place it on hold",
-        "description": "Approval requires the current audit run and resolved findings. Only eligible approved records produce price observations. This endpoint does not authorize payment.",
+        "summary": "Finance approves or holds the current audit run",
+        "description": "Checks run in this order: revision, state, request fields, audit run, then approval rules. A second submission of the same review without an Idempotency-Key gets REVISION_CONFLICT with the current status in details; with the same key it gets the first response again. Approval does not authorise payment.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
           }
@@ -457,38 +907,45 @@
                 "$ref": "#/components/schemas/ReviewRequest"
               },
               "example": {
-                "expectedRevision": 6,
+                "expectedRevision": 2,
                 "auditRunId": "00000000-0000-4000-8000-000000000009",
                 "decision": "hold",
-                "decisions": [
+                "reviewedBy": "Finance user",
+                "receiptConfirmed": true,
+                "findingDecisions": [
                   {
-                    "findingId": "00000000-0000-4000-8000-000000000010",
-                    "status": "confirmed",
-                    "note": "The signed delivery order confirms 18 cartons."
-                  },
-                  {
-                    "findingId": "00000000-0000-4000-8000-000000000011",
+                    "type": "QUANTITY_OVERBILLING",
+                    "productKey": "Cooking Oil 5L",
                     "status": "needs_information",
-                    "note": "Verify whether a revised price was approved."
+                    "note": "Ask supplier for the second DO."
                   }
-                ],
-                "note": "Ask the supplier to review the invoice."
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Finance decision saved.",
+            "description": "Decision saved. status is approved or on_hold.",
+            "headers": {
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/IdempotentReplayed"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Accepted"
-                },
-                "example": {
-                  "id": "00000000-0000-4000-8000-000000000001",
-                  "status": "on_hold",
-                  "revision": 7
+                  "$ref": "#/components/schemas/ReviewResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid expectedRevision, decision, reviewedBy, note or findingDecisions. Codes: `VALIDATION_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -496,31 +953,30 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "422": {
-            "$ref": "#/components/responses/InvalidInput"
+            "description": "The review cannot be saved. Codes: `REVISION_CONFLICT`, `INVALID_STATE`, `STALE_AUDIT_RUN`, `UNRESOLVED_FINDINGS`, `DOCUMENT_EVIDENCE_MISSING`, `PO_REFERENCE_MISMATCH`, `RECEIPT_UNCONFIRMED`, `DUPLICATE_INVOICE`, `IDEMPOTENCY_KEY_REUSED`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
     },
     "/reconciliations/{id}/retry": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/ReconciliationId"
-        }
-      ],
       "post": {
-        "operationId": "retryReconciliationTask",
-        "summary": "Retry a failed agent task against the current inputs",
+        "operationId": "retryExtraction",
+        "summary": "Re-read files that failed; files already read are kept",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
           }
@@ -530,22 +986,38 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RetryRequest"
-              },
-              "example": {
-                "expectedRevision": 6,
-                "phase": "audit"
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedRevision"
+                ],
+                "properties": {
+                  "expectedRevision": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "202": {
-            "description": "Retry queued.",
+          "200": {
+            "description": "Extraction re-run.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Accepted"
+                  "$ref": "#/components/schemas/UploadResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing expectedRevision. Codes: `VALIDATION_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -553,41 +1025,34 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "422": {
-            "$ref": "#/components/responses/InvalidInput"
+            "description": "Record is not failed, or stale revision. Codes: `INVALID_STATE`, `REVISION_CONFLICT`, `IDEMPOTENCY_KEY_REUSED`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
     },
     "/reconciliations/{id}/export": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/ReconciliationId"
-        }
-      ],
       "get": {
-        "operationId": "exportFindings",
-        "summary": "Download the current audit's findings and finance decision as CSV",
+        "operationId": "exportCsv",
+        "summary": "CSV of the audited snapshot, findings and finance decision",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "CSV report for a current audit snapshot.",
-            "headers": {
-              "Content-Disposition": {
-                "schema": {
-                  "type": "string"
-                },
-                "description": "Attachment filename."
-              }
-            },
+            "description": "CSV attachment.",
             "content": {
               "text/csv": {
                 "schema": {
@@ -599,17 +1064,110 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "No audit run yet. Codes: `NO_SNAPSHOT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agents/runs": {
+      "get": {
+        "operationId": "listAgentRuns",
+        "summary": "Agent execution log for the workspace",
+        "parameters": [
+          {
+            "name": "reconciliationId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only runs for this record, oldest first. Without it, all runs newest first."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "runs"
+                  ],
+                  "properties": {
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AgentRun"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
-          "422": {
-            "$ref": "#/components/responses/InvalidInput"
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          }
+        }
+      }
+    },
+    "/intelligence/price-history": {
+      "get": {
+        "operationId": "getPriceHistory",
+        "summary": "Approved price observations and the latest comparison",
+        "responses": {
+          "200": {
+            "description": "Only approved, comparable lines are included.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "priceRuleVersion",
+                    "observations",
+                    "latestComparison"
+                  ],
+                  "properties": {
+                    "priceRuleVersion": {
+                      "type": "string"
+                    },
+                    "observations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PriceObservation"
+                      }
+                    },
+                    "latestComparison": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/PriceComparison"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
           }
         }
       }
@@ -619,86 +1177,73 @@
     "securitySchemes": {
       "bearerAuth": {
         "type": "http",
-        "scheme": "bearer"
+        "scheme": "bearer",
+        "description": "Workspace token from SEMAK_TENANTS. Not needed in demo mode."
+      },
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "semak_workspace",
+        "description": "Set by POST /session."
+      }
+    },
+    "parameters": {
+      "ReconciliationId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[\\x21-\\x7e]+$"
+        },
+        "description": "Optional. Use a new key per user action and reuse it when retrying that action."
+      }
+    },
+    "headers": {
+      "IdempotentReplayed": {
+        "description": "\"true\" when this is the stored response of an earlier request with the same Idempotency-Key.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "true"
+          ]
+        }
+      }
+    },
+    "responses": {
+      "Unauthenticated": {
+        "description": "Sign in first (workspace mode only). Codes: `UNAUTHENTICATED`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Not found, or it belongs to another workspace. Codes: `NOT_FOUND`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "schemas": {
-      "Accepted": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "status",
-          "revision"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "extracting",
-              "input_review",
-              "auditing",
-              "finance_review",
-              "on_hold",
-              "approved",
-              "failed"
-            ]
-          },
-          "revision": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "taskId": {
-            "type": "string",
-            "format": "uuid"
-          }
-        }
-      },
-      "Versioned": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "expectedRevision"
-        ],
-        "properties": {
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 1
-          }
-        }
-      },
-      "Upload": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "branchId",
-          "po",
-          "do",
-          "invoice"
-        ],
-        "properties": {
-          "branchId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "po": {
-            "type": "string",
-            "format": "binary"
-          },
-          "do": {
-            "type": "string",
-            "format": "binary"
-          },
-          "invoice": {
-            "type": "string",
-            "format": "binary"
-          }
-        }
-      },
       "Error": {
         "type": "object",
         "additionalProperties": false,
@@ -716,33 +1261,156 @@
             ],
             "properties": {
               "code": {
-                "type": "string"
+                "type": "string",
+                "description": "Stable machine-readable code. See the error code table in info.description."
               },
               "message": {
-                "type": "string"
+                "type": "string",
+                "description": "Readable English message for display."
               },
               "requestId": {
-                "type": "string"
+                "type": "string",
+                "description": "Same value as the X-Request-Id response header. Quote it when reporting a problem."
               },
               "details": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "field",
-                    "reason"
-                  ],
-                  "properties": {
-                    "field": {
-                      "type": "string"
-                    },
-                    "reason": {
-                      "type": "string"
-                    }
-                  }
-                }
+                "type": "object",
+                "description": "Extra context. REVISION_CONFLICT: currentRevision and currentStatus. UNRESOLVED_FINDINGS: unresolved, a list of TYPE:productKey."
               }
+            }
+          }
+        }
+      },
+      "Status": {
+        "type": "string",
+        "enum": [
+          "extracting",
+          "input_review",
+          "auditing",
+          "finance_review",
+          "on_hold",
+          "approved",
+          "failed"
+        ],
+        "description": "Lifecycle: upload → input_review (or failed) → reconcile → finance_review → review → approved | on_hold. Corrections and conversions return the record to input_review."
+      },
+      "DocumentRole": {
+        "type": "string",
+        "enum": [
+          "po",
+          "do",
+          "invoice"
+        ]
+      },
+      "DocumentLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lineNumber",
+          "rawName",
+          "quantity",
+          "unit",
+          "unitPrice",
+          "netAmount"
+        ],
+        "properties": {
+          "lineNumber": {
+            "type": "integer"
+          },
+          "rawName": {
+            "type": "string"
+          },
+          "supplierSku": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "productId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unitPrice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "netAmount": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ReconciliationInput": {
+        "type": "object",
+        "required": [
+          "poLines",
+          "doLines",
+          "invoiceLines"
+        ],
+        "properties": {
+          "poLines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLine"
+            }
+          },
+          "doLines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLine"
+            }
+          },
+          "invoiceLines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLine"
             }
           }
         }
@@ -751,79 +1419,27 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "documentId",
-          "lineId",
-          "page",
-          "field",
-          "excerpt"
+          "role",
+          "lineNumber"
         ],
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
+          "role": {
+            "$ref": "#/components/schemas/DocumentRole"
           },
-          "documentId": {
-            "type": "string",
-            "format": "uuid"
+          "lineNumber": {
+            "type": "integer"
           },
-          "lineId": {
+          "sourcePage": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "uuid"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "page": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "field": {
-            "type": "string"
-          },
-          "excerpt": {
-            "type": "string"
-          }
-        }
-      },
-      "Document": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "role",
-          "fileName",
-          "documentNumber",
-          "supplierName",
-          "poReference",
-          "documentDate",
-          "currency",
-          "receiptVerified",
-          "previewUrl",
-          "lines",
-          "evidence"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "po",
-              "do",
-              "invoice"
-            ]
-          },
-          "fileName": {
-            "type": "string"
-          },
-          "documentNumber": {
+          "sourceText": {
             "anyOf": [
               {
                 "type": "string"
@@ -832,8 +1448,296 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "FindingType": {
+        "type": "string",
+        "enum": [
+          "QUANTITY_OVERBILLING",
+          "PRICE_MISMATCH",
+          "UNAUTHORIZED_ITEM",
+          "MISSING_DELIVERY_EVIDENCE",
+          "CALCULATION_MISMATCH",
+          "UNIT_MISMATCH"
+        ]
+      },
+      "Finding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "productKey",
+          "amount",
+          "description",
+          "evidence",
+          "status"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/FindingType"
           },
-          "supplierName": {
+          "productKey": {
+            "type": "string"
+          },
+          "quantityDelta": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "poUnitPrice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoiceUnitPrice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "description": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "confirmed",
+              "needs_information",
+              "explained",
+              "hold"
+            ]
+          }
+        }
+      },
+      "InvestigatedFinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "productKey",
+          "amount",
+          "description",
+          "evidence",
+          "status",
+          "investigation",
+          "recommendation"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/FindingType"
+          },
+          "productKey": {
+            "type": "string"
+          },
+          "quantityDelta": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "poUnitPrice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoiceUnitPrice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "description": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "confirmed",
+              "needs_information",
+              "explained",
+              "hold"
+            ]
+          },
+          "investigation": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "tool",
+                "result"
+              ],
+              "properties": {
+                "tool": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string"
+                },
+                "inconclusive": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "recommendation": {
+            "type": "string",
+            "description": "Suggested next step for finance. Never an automatic decision."
+          }
+        },
+        "description": "A Finding plus what the Audit Agent checked."
+      },
+      "Snapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "payableAmount",
+          "invoiceTotal",
+          "netDifference",
+          "quantityDifferenceTotal",
+          "priceDifferenceTotal",
+          "findings",
+          "comparableLineCount",
+          "unmatchedLines"
+        ],
+        "properties": {
+          "payableAmount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Reference amount: what the PO, DO and invoice together support."
+          },
+          "invoiceTotal": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "netDifference": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "invoiceTotal − payableAmount."
+          },
+          "quantityDifferenceTotal": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "priceDifferenceTotal": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          },
+          "comparableLineCount": {
+            "type": "integer"
+          },
+          "unmatchedLines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "role",
+                "lineNumber",
+                "reason"
+              ],
+              "properties": {
+                "role": {
+                  "$ref": "#/components/schemas/DocumentRole"
+                },
+                "lineNumber": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Extraction": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "documentNumber",
+          "poReference",
+          "documentDate",
+          "missingFields",
+          "needsManualReview",
+          "source",
+          "lineCount"
+        ],
+        "properties": {
+          "documentNumber": {
             "anyOf": [
               {
                 "type": "string"
@@ -856,87 +1760,6 @@
           "documentDate": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Z]{3}$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "receiptVerified": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "previewUrl": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uri"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DocumentLine"
-            }
-          },
-          "evidence": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Evidence"
-            }
-          }
-        }
-      },
-      "DocumentLine": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "lineNumber",
-          "rawName",
-          "supplierSku",
-          "productId",
-          "quantity",
-          "unit",
-          "unitPrice",
-          "netAmount",
-          "evidenceIds"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "lineNumber": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "rawName": {
-            "anyOf": [
-              {
                 "type": "string"
               },
               {
@@ -944,299 +1767,170 @@
               }
             ]
           },
-          "supplierSku": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "productId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "quantity": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "unit": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "unitPrice": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "netAmount": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                "description": "A signed MYR amount with two decimal places."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "evidenceIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        }
-      },
-      "Finding": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "type",
-          "lineIds",
-          "evidenceIds",
-          "missingEvidence",
-          "description",
-          "quantityDifference",
-          "unitPriceDifference",
-          "amount"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "quantity_overbilled",
-              "quantity_above_authorization",
-              "unit_price_difference",
-              "unmatched_item",
-              "missing_receipt_evidence",
-              "insufficient_information",
-              "calculation_mismatch"
-            ]
-          },
-          "lineIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          "evidenceIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          "missingEvidence": {
+          "missingFields": {
             "type": "array",
             "items": {
               "type": "string"
             }
           },
-          "description": {
-            "type": "string"
-          },
-          "quantityDifference": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
-                "description": "A decimal string, without grouping separators or exponent notation."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "unitPriceDifference": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
-                "description": "A decimal string, without grouping separators or exponent notation."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                "description": "A signed MYR amount with two decimal places."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      "AuditRun": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "inputVersion",
-          "ruleVersion",
-          "currency",
-          "referenceAmount",
-          "invoiceAmount",
-          "quantityDifferenceAmount",
-          "priceDifferenceAmount",
-          "netDifference",
-          "hasUnpricedLines",
-          "findings"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "inputVersion": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "ruleVersion": {
-            "type": "string"
-          },
-          "currency": {
-            "type": "string",
-            "const": "MYR"
-          },
-          "referenceAmount": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                "description": "A signed MYR amount with two decimal places."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "invoiceAmount": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                "description": "A signed MYR amount with two decimal places."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "quantityDifferenceAmount": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                "description": "A signed MYR amount with two decimal places."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "priceDifferenceAmount": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                "description": "A signed MYR amount with two decimal places."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "netDifference": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                "description": "A signed MYR amount with two decimal places."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "hasUnpricedLines": {
+          "needsManualReview": {
             "type": "boolean"
           },
-          "findings": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            }
+          "source": {
+            "type": "string",
+            "enum": [
+              "pdf_text",
+              "ocr",
+              "manual_review"
+            ]
+          },
+          "lineCount": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string",
+            "description": "Present when this file could not be read. Use the retry endpoint."
           }
         }
       },
-      "Decision": {
+      "ExtractionMap": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "po": {
+            "$ref": "#/components/schemas/Extraction"
+          },
+          "do": {
+            "$ref": "#/components/schemas/Extraction"
+          },
+          "invoice": {
+            "$ref": "#/components/schemas/Extraction"
+          }
+        }
+      },
+      "LineEvidence": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "findingId",
-          "status",
-          "note"
+          "lineNumber",
+          "sourcePage",
+          "sourceText"
         ],
         "properties": {
-          "findingId": {
+          "lineNumber": {
+            "type": "integer"
+          },
+          "sourcePage": {
+            "type": "integer"
+          },
+          "sourceText": {
+            "type": "string"
+          }
+        }
+      },
+      "InputChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "changedBy",
+          "role",
+          "lineNumber",
+          "field",
+          "oldValue",
+          "newValue"
+        ],
+        "properties": {
+          "at": {
             "type": "string",
-            "format": "uuid"
+            "format": "date-time"
+          },
+          "changedBy": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/DocumentRole"
+          },
+          "lineNumber": {
+            "type": "integer"
+          },
+          "field": {
+            "type": "string"
+          },
+          "oldValue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "newValue": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "Conversion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fromUnit",
+          "toUnit",
+          "numerator",
+          "denominator",
+          "confirmedBy"
+        ],
+        "properties": {
+          "fromUnit": {
+            "type": "string"
+          },
+          "toUnit": {
+            "type": "string"
+          },
+          "numerator": {
+            "type": "string"
+          },
+          "denominator": {
+            "type": "string"
+          },
+          "confirmedBy": {
+            "type": "string"
+          }
+        }
+      },
+      "FindingDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "productKey",
+          "status"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/FindingType"
+          },
+          "productKey": {
+            "type": "string"
           },
           "status": {
             "type": "string",
             "enum": [
               "confirmed",
               "needs_information",
-              "explained"
-            ]
+              "explained",
+              "hold"
+            ],
+            "description": "Approval needs every finding marked explained with a note. confirmed = the difference is real (the line stays out of price history)."
           },
           "note": {
             "type": "string",
-            "minLength": 1,
             "maxLength": 1000
           }
         }
@@ -1245,22 +1939,12 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "auditRunId",
           "decision",
-          "decisions",
-          "note",
-          "reviewedAt"
+          "reviewedBy",
+          "decidedAt",
+          "findingDecisions"
         ],
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "auditRunId": {
-            "type": "string",
-            "format": "uuid"
-          },
           "decision": {
             "type": "string",
             "enum": [
@@ -1268,630 +1952,98 @@
               "hold"
             ]
           },
-          "decisions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Decision"
-            }
+          "reviewedBy": {
+            "type": "string"
           },
-          "note": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "reviewedAt": {
+          "decidedAt": {
             "type": "string",
             "format": "date-time"
-          }
-        }
-      },
-      "ReviewRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "expectedRevision",
-          "auditRunId",
-          "decision",
-          "decisions"
-        ],
-        "properties": {
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "auditRunId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "decision": {
-            "type": "string",
-            "enum": [
-              "approve",
-              "hold"
-            ]
-          },
-          "decisions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Decision"
-            }
           },
           "note": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000
+            "type": "string"
+          },
+          "findingDecisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingDecision"
+            }
           }
         }
       },
-      "FieldEdit": {
-        "oneOf": [
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "scope",
-              "documentId",
-              "field",
-              "value",
-              "reason"
-            ],
-            "properties": {
-              "scope": {
-                "type": "string",
-                "const": "document"
-              },
-              "documentId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "field": {
-                "type": "string",
-                "enum": [
-                  "documentNumber",
-                  "supplierName",
-                  "poReference",
-                  "documentDate",
-                  "currency"
-                ]
-              },
-              "value": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "reason": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000
-              }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "scope",
-              "lineId",
-              "field",
-              "value",
-              "reason"
-            ],
-            "properties": {
-              "scope": {
-                "type": "string",
-                "const": "line"
-              },
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "field": {
-                "type": "string",
-                "enum": [
-                  "rawName",
-                  "supplierSku",
-                  "unit"
-                ]
-              },
-              "value": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "reason": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000
-              }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "scope",
-              "lineId",
-              "field",
-              "value",
-              "reason"
-            ],
-            "properties": {
-              "scope": {
-                "type": "string",
-                "const": "line"
-              },
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "field": {
-                "type": "string",
-                "enum": [
-                  "quantity",
-                  "unitPrice"
-                ]
-              },
-              "value": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "reason": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000
-              }
-            }
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "scope",
-              "lineId",
-              "field",
-              "value",
-              "reason"
-            ],
-            "properties": {
-              "scope": {
-                "type": "string",
-                "const": "line"
-              },
-              "lineId": {
-                "type": "string",
-                "format": "uuid"
-              },
-              "field": {
-                "type": "string",
-                "const": "netAmount"
-              },
-              "value": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^-?(?:0|[1-9]\\d*)\\.\\d{2}$",
-                    "description": "A signed MYR amount with two decimal places."
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "reason": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000
-              }
-            }
-          }
-        ]
-      },
-      "Association": {
+      "UploadResult": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "decision",
-          "reason"
+          "reconciliationId",
+          "status",
+          "revision",
+          "extraction",
+          "snapshot"
         ],
         "properties": {
-          "decision": {
-            "type": "string",
-            "enum": [
-              "confirmed"
-            ]
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000
-          }
-        }
-      },
-      "Receipt": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "documentId",
-          "verified",
-          "evidenceId",
-          "reason"
-        ],
-        "properties": {
-          "documentId": {
+          "reconciliationId": {
             "type": "string",
             "format": "uuid"
           },
-          "verified": {
-            "type": "boolean"
+          "status": {
+            "$ref": "#/components/schemas/Status"
           },
-          "evidenceId": {
+          "revision": {
+            "type": "integer"
+          },
+          "extraction": {
+            "$ref": "#/components/schemas/ExtractionMap"
+          },
+          "snapshot": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "uuid"
+                "$ref": "#/components/schemas/Snapshot"
               },
               {
                 "type": "null"
               }
             ]
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000
           }
         }
       },
-      "UnitConversion": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "sourceUnit",
-          "targetUnit",
-          "numerator",
-          "denominator",
-          "evidenceId",
-          "reason"
-        ],
-        "properties": {
-          "sourceUnit": {
-            "type": "string"
-          },
-          "targetUnit": {
-            "type": "string"
-          },
-          "numerator": {
-            "type": "string",
-            "pattern": "^[1-9]\\d*$"
-          },
-          "denominator": {
-            "type": "string",
-            "pattern": "^[1-9]\\d*$"
-          },
-          "evidenceId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000
-          }
-        }
-      },
-      "ProductPairing": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "action",
-          "lineIds",
-          "productId",
-          "conversions",
-          "reason"
-        ],
-        "properties": {
-          "action": {
-            "type": "string",
-            "const": "link"
-          },
-          "lineIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "minItems": 2,
-            "uniqueItems": true
-          },
-          "productId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "conversions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UnitConversion"
-            }
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000
-          }
-        }
-      },
-      "PairingRemoval": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "action",
-          "lineIds",
-          "reason"
-        ],
-        "properties": {
-          "action": {
-            "type": "string",
-            "const": "unlink"
-          },
-          "lineIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "minItems": 2,
-            "uniqueItems": true
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000
-          }
-        }
-      },
-      "InputPatch": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "expectedRevision",
-          "action"
-        ],
-        "properties": {
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "action": {
-            "type": "string",
-            "enum": [
-              "save",
-              "submit"
-            ]
-          },
-          "edits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/FieldEdit"
-            }
-          },
-          "association": {
-            "$ref": "#/components/schemas/Association"
-          },
-          "receipt": {
-            "$ref": "#/components/schemas/Receipt"
-          },
-          "pairings": {
-            "type": "array",
-            "items": {
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/ProductPairing"
-                },
-                {
-                  "$ref": "#/components/schemas/PairingRemoval"
-                }
-              ]
-            }
-          }
-        }
-      },
-      "RetryRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "expectedRevision",
-          "phase"
-        ],
-        "properties": {
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "phase": {
-            "type": "string",
-            "enum": [
-              "document",
-              "audit",
-              "intelligence"
-            ]
-          }
-        }
-      },
-      "ToolEvent": {
+      "ReconciliationSummary": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "id",
-          "taskId",
-          "agent",
-          "toolName",
-          "result",
-          "summary",
-          "evidenceIds",
-          "createdAt"
+          "createdAt",
+          "status",
+          "branchId",
+          "supplierId",
+          "invoiceNumber"
         ],
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid"
-          },
-          "taskId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "agent": {
-            "type": "string",
-            "enum": [
-              "document",
-              "audit",
-              "intelligence"
-            ]
-          },
-          "toolName": {
-            "type": "string"
-          },
-          "result": {
-            "type": "string",
-            "enum": [
-              "succeeded",
-              "failed",
-              "awaiting_input"
-            ]
-          },
-          "summary": {
-            "type": "string"
-          },
-          "evidenceIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            }
           },
           "createdAt": {
             "type": "string",
             "format": "date-time"
-          }
-        }
-      },
-      "PriceInsight": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "status",
-          "observationId",
-          "baselineObservationId",
-          "baselineDate",
-          "pricedUnit",
-          "currentPrice",
-          "baselinePrice",
-          "percentChange",
-          "basis"
-        ],
-        "properties": {
+          },
           "status": {
-            "type": "string",
-            "enum": [
-              "baseline_found",
-              "no_comparable_baseline"
-            ]
+            "$ref": "#/components/schemas/Status"
           },
-          "observationId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "baselineObservationId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "baselineDate": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "pricedUnit": {
+          "branchId": {
             "type": "string"
           },
-          "currentPrice": {
-            "type": "string",
-            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-          },
-          "baselinePrice": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "percentChange": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
-                "description": "A decimal string, without grouping separators or exponent notation."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "basis": {
+          "supplierId": {
             "type": "string"
+          },
+          "invoiceNumber": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -1902,16 +2054,14 @@
           "id",
           "branchId",
           "supplierId",
-          "dataset",
           "status",
           "revision",
           "inputVersion",
-          "documents",
-          "blockers",
-          "auditRun",
-          "latestReview",
-          "agentEvents",
-          "priceAnalysis"
+          "input",
+          "snapshot",
+          "ruleVersion",
+          "extraction",
+          "createdAt"
         ],
         "properties": {
           "id": {
@@ -1919,91 +2069,70 @@
             "format": "uuid"
           },
           "branchId": {
-            "type": "string",
-            "format": "uuid"
+            "type": "string"
           },
           "supplierId": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "dataset": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "demo"
-            ]
+            "type": "string"
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "extracting",
-              "input_review",
-              "auditing",
-              "finance_review",
-              "on_hold",
-              "approved",
-              "failed"
-            ]
+            "$ref": "#/components/schemas/Status"
           },
           "revision": {
             "type": "integer",
-            "minimum": 1
+            "description": "Send this back as expectedRevision on the next write."
           },
           "inputVersion": {
-            "type": "integer",
-            "minimum": 1
+            "type": "integer"
           },
-          "documents": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Document"
-            }
-          },
-          "blockers": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "relatedIds",
-                "message"
-              ],
-              "properties": {
-                "code": {
-                  "type": "string"
-                },
-                "relatedIds": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "format": "uuid"
-                  }
-                },
-                "message": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "auditRun": {
+          "input": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AuditRun"
+                "$ref": "#/components/schemas/ReconciliationInput"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "latestReview": {
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Snapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ruleVersion": {
+            "type": "string"
+          },
+          "extraction": {
+            "$ref": "#/components/schemas/ExtractionMap"
+          },
+          "lineEvidence": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/LineEvidence"
+              }
+            }
+          },
+          "inputChanges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputChange"
+            }
+          },
+          "conversions": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Conversion"
+            },
+            "description": "Keyed by productKey."
+          },
+          "review": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Review"
@@ -2013,118 +2142,457 @@
               }
             ]
           },
-          "agentEvents": {
+          "auditRunId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Present after an audit. Send it with the review."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AuditRun": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reconciliationId",
+          "status",
+          "revision",
+          "auditRunId",
+          "blockers",
+          "snapshot",
+          "findings"
+        ],
+        "properties": {
+          "reconciliationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "auditRunId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "blockers": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ToolEvent"
+              "type": "string"
             }
           },
-          "priceAnalysis": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "status",
-              "insights"
-            ],
-            "properties": {
-              "status": {
+          "snapshot": {
+            "$ref": "#/components/schemas/Snapshot"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InvestigatedFinding"
+            }
+          }
+        }
+      },
+      "ReviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expectedRevision",
+          "auditRunId",
+          "decision",
+          "reviewedBy"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The revision returned by the audit run."
+          },
+          "auditRunId": {
+            "type": "string",
+            "description": "The auditRunId returned by the audit run."
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "hold"
+            ]
+          },
+          "reviewedBy": {
+            "type": "string",
+            "minLength": 1
+          },
+          "receiptConfirmed": {
+            "type": "boolean",
+            "description": "Finance confirms the signed delivery order. Required true for approve."
+          },
+          "note": {
+            "type": "string"
+          },
+          "findingDecisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingDecision"
+            }
+          }
+        }
+      },
+      "PriceComparison": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "productKey",
+          "supplierId",
+          "baselinePrice",
+          "baselineDate",
+          "latestPrice",
+          "priceChangePct"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no_baseline"
+            ]
+          },
+          "productKey": {
+            "type": "string"
+          },
+          "supplierId": {
+            "type": "string"
+          },
+          "baselinePrice": {
+            "anyOf": [
+              {
                 "type": "string",
-                "enum": [
-                  "not_started",
-                  "queued",
-                  "running",
-                  "completed",
-                  "failed"
-                ]
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
               },
-              "insights": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/PriceInsight"
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baselineDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latestPrice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priceChangePct": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Decimal string. Money is MYR with 2 decimals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monthlyCostImpact": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "annualCostImpact": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ReviewResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reconciliationId",
+          "status",
+          "revision",
+          "review",
+          "intelligence"
+        ],
+        "properties": {
+          "reconciliationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "review": {
+            "$ref": "#/components/schemas/Review"
+          },
+          "intelligence": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "priceRuleVersion"
+                ],
+                "description": "Price analysis after approval. null for a hold.",
+                "properties": {
+                  "priceRuleVersion": {
+                    "type": "string"
+                  },
+                  "comparisons": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "productKey",
+                        "comparison",
+                        "accepted"
+                      ],
+                      "properties": {
+                        "productKey": {
+                          "type": "string"
+                        },
+                        "comparison": {
+                          "$ref": "#/components/schemas/PriceComparison"
+                        },
+                        "accepted": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "failed": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PriceObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "observationId",
+          "sourceLineId",
+          "branchId",
+          "supplierId",
+          "productKey",
+          "unit",
+          "currency",
+          "pricingBasis",
+          "quantity",
+          "unitPrice",
+          "purchaseDate",
+          "isDemo"
+        ],
+        "properties": {
+          "observationId": {
+            "type": "string"
+          },
+          "sourceLineId": {
+            "type": "string"
+          },
+          "branchId": {
+            "type": "string"
+          },
+          "supplierId": {
+            "type": "string"
+          },
+          "productKey": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "pricingBasis": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "unitPrice": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "purchaseDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "isDemo": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AgentRun": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "taskId",
+          "taskType",
+          "reconciliationId",
+          "inputVersion",
+          "attempt",
+          "status",
+          "toolEvents",
+          "createdAt"
+        ],
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "taskType": {
+            "type": "string",
+            "enum": [
+              "document",
+              "audit",
+              "intelligence"
+            ]
+          },
+          "reconciliationId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inputVersion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed"
+            ]
+          },
+          "errorMessage": {
+            "type": "string"
+          },
+          "toolEvents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "eventId",
+                "tool",
+                "resultSummary",
+                "status",
+                "at"
+              ],
+              "properties": {
+                "eventId": {
+                  "type": "string"
+                },
+                "tool": {
+                  "type": "string"
+                },
+                "resultSummary": {
+                  "type": "object"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "failed"
+                  ]
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "parameters": {
-      "ReconciliationId": {
-        "name": "id",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "string",
-          "format": "uuid"
-        }
-      },
-      "IdempotencyKey": {
-        "name": "Idempotency-Key",
-        "in": "header",
-        "required": true,
-        "schema": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "description": "Reuse this key for retries of the same request body. Reusing it with a different body returns a conflict."
-      }
-    },
-    "responses": {
-      "Unauthenticated": {
-        "description": "Authentication required.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
-      "Forbidden": {
-        "description": "The caller lacks permission to perform the action.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "NotFound": {
-        "description": "No matching resource in the caller's authorized scope.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "Conflict": {
-        "description": "Revision, task state, idempotency key, or approval conflicts with current data.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            },
-            "example": {
-              "error": {
-                "code": "REVISION_CONFLICT",
-                "message": "Refresh the record and try again.",
-                "requestId": "req_example_1"
+      "Session": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "authRequired",
+          "workspace"
+        ],
+        "properties": {
+          "authRequired": {
+            "type": "boolean"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
               }
-            }
-          }
-        }
-      },
-      "InvalidInput": {
-        "description": "Invalid fields or unresolved verification blockers.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
+            ]
           }
         }
       }

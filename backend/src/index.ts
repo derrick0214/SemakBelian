@@ -1,5 +1,6 @@
 import express from 'express';
 import type { ErrorRequestHandler } from 'express';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import reconciliationsRouter from './routes/reconciliations.js';
@@ -8,6 +9,11 @@ import { postgresRepository } from './services/postgres-state.service.js';
 import { cookieName, workspaceAccess } from './services/workspace-access.service.js';
 
 const app = express();
+app.use('/api/v1', (_req, res, next) => {
+  res.locals.requestId = randomUUID();
+  res.set('X-Request-Id', res.locals.requestId);
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 
 app.get('/api/v1/health', (_req, res) => {
@@ -29,7 +35,7 @@ app.post('/api/v1/session', (req, res) => {
   const token = req.body?.token;
   const workspace = persistent && typeof token === 'string' ? identify('Bearer ' + token, undefined) : null;
   if (!workspace) {
-    res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Workspace token is invalid', requestId: 'session' } });
+    res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Workspace token is invalid', requestId: res.locals.requestId } });
     return;
   }
   res.set('Cache-Control', 'no-store');
@@ -41,7 +47,7 @@ app.delete('/api/v1/session', (_req, res) => {
 app.use('/api/v1', bindTenant(postgres ?? demoRepository(), identify), reconciliationsRouter);
 
 app.use('/api/v1', (_req, res) => {
-  res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint', requestId: 'v1-local' } });
+  res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint', requestId: res.locals.requestId } });
 });
 
 const frontend = resolve(process.env.FRONTEND_DIST ?? '../frontend/dist');
@@ -49,12 +55,13 @@ if (existsSync(resolve(frontend, 'index.html'))) app.use(express.static(frontend
 
 const sendError: ErrorRequestHandler = (err, _req, res, next) => {
   if (res.headersSent) return next(err);
-  if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: { code: 'FILE_TOO_LARGE', message: 'Each document must be 10 MB or smaller', requestId: 'v1-local' } });
+  const requestId = res.locals.requestId ?? randomUUID();
+  if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: { code: 'FILE_TOO_LARGE', message: 'Each document must be 10 MB or smaller', requestId } });
   if (err?.name === 'MulterError' || err?.status === 400) {
-    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Check the uploaded file fields or request body', requestId: 'v1-local' } });
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Check the uploaded file fields or request body', requestId } });
   }
   console.error(err);
-  return res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'The request could not be processed', requestId: 'v1-local' } });
+  return res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'The request could not be processed', requestId } });
 };
 app.use(sendError);
 

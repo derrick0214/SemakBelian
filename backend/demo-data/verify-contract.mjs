@@ -1,0 +1,283 @@
+// Contract check: every route is documented in docs/openapi.json, and every response the
+// server actually sends (status, error code, body shape) matches that document.
+// Usage (after `npm run build`): node backend/demo-data/verify-contract.mjs
+// It starts its own server in workspace mode on a temporary local PGlite database.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
+
+const backend = fileURLToPath(new URL('../', import.meta.url));
+const spec = JSON.parse(await readFile(new URL('../../docs/openapi.json', import.meta.url), 'utf8'));
+const ajv = new Ajv2020({ strict: false, allErrors: true });
+addFormats(ajv);
+ajv.addSchema(spec, 'openapi');
+
+// ── 1. Every route in the source is documented, and every documented route exists. ──
+const sources = {
+  'src/routes/reconciliations.ts': /router\.(get|post|patch|put|delete)\('([^']+)'/g,
+  'src/index.ts': /app\.(get|post|patch|put|delete)\('\/api\/v1([^']+)'/g,
+};
+const implemented = new Set();
+for (const [file, pattern] of Object.entries(sources)) {
+  const text = await readFile(join(backend, file), 'utf8');
+  for (const [, method, path] of text.matchAll(pattern)) implemented.add(method.toUpperCase() + ' ' + path.replace(/:(\w+)/g, '{$1}'));
+}
+const documented = new Set();
+for (const [path, item] of Object.entries(spec.paths)) {
+  for (const method of Object.keys(item)) documented.add(method.toUpperCase() + ' ' + path.replace(/\{\w+\}/g, '{id}'));
+}
+const normalise = (route) => route.replace(/\{\w+\}/g, '{id}');
+const undocumented = [...implemented].map(normalise).filter((route) => !documented.has(route));
+const missing = [...documented].filter((route) => ![...implemented].map(normalise).includes(route));
+assert.deepEqual(undocumented, [], 'Routes missing from docs/openapi.json');
+assert.deepEqual(missing, [], 'Documented routes the server does not implement');
+console.log(`  ok  ${documented.size} routes implemented and documented`);
+
+// ── 2. Start a workspace-mode server. ──
+const tenants = [{ id: 'contract-a', token: randomBytes(24).toString('hex') }, { id: 'contract-b', token: randomBytes(24).toString('hex') }];
+const [A, B] = tenants;
+const directory = await mkdtemp(join(tmpdir(), 'semak-contract-'));
+const server = spawn(process.execPath, ['dist/backend/src/index.js'], {
+  cwd: backend, stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, DATABASE_URL: '', PGLITE_DIR: directory, PORT: '0', HOST: '127.0.0.1', NODE_ENV: 'test', OCR_ENABLED: '0', SEMAK_TENANTS: JSON.stringify(tenants) },
+});
+server.stderr.on('data', (chunk) => process.stderr.write(chunk));
+const base = await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('Server did not start')), 25_000);
+  server.once('exit', (code) => { clearTimeout(timer); reject(new Error('Server exited: ' + code)); });
+  server.stdout.on('data', (chunk) => {
+    const match = String(chunk).match(/listening on 127\.0\.0\.1:(\d+)/);
+    if (match) { clearTimeout(timer); resolve('http://127.0.0.1:' + match[1] + '/api/v1'); }
+  });
+});
+
+// ── 3. Call helper that validates each response against the document. ──
+const exercised = new Set();
+const resolveRef = (node) => {
+  while (node?.$ref) node = node.$ref.split('/').slice(1).reduce((value, key) => value[key], spec);
+  return node;
+};
+function operationFor(method, path) {
+  const bare = path.split('?')[0];
+  for (const [template, item] of Object.entries(spec.paths)) {
+    const pattern = new RegExp('^' + template.replace(/\{\w+\}/g, '[^/]+') + '$');
+    if (pattern.test(bare) && item[method.toLowerCase()]) return { template, operation: item[method.toLowerCase()] };
+  }
+  return null;
+}
+async function call(method, path, { tenant, body, form, headers = {}, expect, code } = {}) {
+  const init = { method, headers: { ...headers }, signal: AbortSignal.timeout(30_000) };
+  if (tenant) init.headers.Authorization = 'Bearer ' + tenant.token;
+  if (form) init.body = form;
+  else if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  const res = await fetch(base + path, init);
+  const label = `${method} ${path} → ${res.status}`;
+  const requestId = res.headers.get('x-request-id');
+  assert.ok(requestId, label + ' has no X-Request-Id');
+  const type = res.headers.get('content-type') ?? '';
+  const raw = Buffer.from(await res.arrayBuffer());
+  const data = type.includes('application/json') ? JSON.parse(raw.toString('utf8')) : raw;
+  if (expect !== undefined) assert.equal(res.status, expect, label + ' ' + (Buffer.isBuffer(data) ? '' : JSON.stringify(data)));
+  if (res.status >= 400) {
+    assert.ok(ajv.validate({ $ref: 'openapi#/components/schemas/Error' }, data), label + ' error body ' + ajv.errorsText());
+    assert.equal(data.error.requestId, requestId, label + ' requestId differs from X-Request-Id');
+    if (code) assert.equal(data.error.code, code, label + ' ' + JSON.stringify(data));
+  }
+  const found = operationFor(method, path);
+  if (!found) {
+    assert.equal(res.status, 404, label + ' is not documented');
+    return { status: res.status, data, headers: res.headers };
+  }
+  exercised.add(method + ' ' + found.template);
+  const response = resolveRef(found.operation.responses[res.status]);
+  assert.ok(response, `${label}: status ${res.status} is not documented for ${method} ${found.template}`);
+  if (res.status >= 400) {
+    const codes = [...(response.description ?? '').matchAll(/`([A-Z_]+)`/g)].map((match) => match[1]);
+    if (codes.length) assert.ok(codes.includes(data.error.code), `${label}: code ${data.error.code} is not documented (${codes.join(', ')})`);
+  }
+  const media = response.content && Object.keys(response.content).find((key) => type.startsWith(key));
+  if (response.content) assert.ok(media, `${label}: content type ${type} is not documented`);
+  if (media === 'application/json') {
+    const segment = (value) => encodeURIComponent(String(value).replace(/~/g, '~0').replace(/\//g, '~1'));
+    const inline = found.operation.responses[res.status];
+    const location = inline.$ref ?? '#/' + ['paths', found.template, method.toLowerCase(), 'responses', res.status].map(segment).join('/');
+    const pointer = 'openapi' + location + '/content/' + segment(media) + '/schema';
+    assert.ok(ajv.validate({ $ref: pointer }, data), label + ' body: ' + ajv.errorsText() + ' ' + JSON.stringify(data).slice(0, 400));
+  }
+  return { status: res.status, data, headers: res.headers };
+}
+const pdfs = {};
+for (const name of ['PO-1001.pdf', 'DO-1001.pdf', 'INV-1001.pdf']) pdfs[name] = await readFile(new URL('./' + name, import.meta.url));
+function uploadForm({ clean = false, invoiceNumber, branch = true, files = ['po', 'do', 'invoice'] } = {}) {
+  const form = new FormData();
+  if (branch) { form.set('branchId', 'branch-one'); form.set('supplierId', 'supplier-one'); }
+  for (const [role, name] of [['po', 'PO-1001.pdf'], ['do', 'DO-1001.pdf'], ['invoice', 'INV-1001.pdf']]) {
+    if (!files.includes(role)) continue;
+    let bytes = pdfs[name];
+    if (role === 'invoice' && (clean || invoiceNumber)) {
+      let text = bytes.toString('latin1');
+      if (clean) text = text.replace('20 CTN RM45.00 RM900.00', '18 CTN RM40.00 RM720.00');
+      if (invoiceNumber) text = text.replace('INV-1001', invoiceNumber);
+      bytes = Buffer.from(text, 'latin1');
+    }
+    form.set(role, new Blob([bytes], { type: 'application/pdf' }), name);
+  }
+  return form;
+}
+const pass = (text) => console.log('  ok  ' + text);
+
+try {
+  // Session and auth
+  assert.equal((await call('GET', '/health', { expect: 200 })).data.ok, true);
+  assert.equal((await call('GET', '/session', { expect: 200 })).data.workspace, null);
+  await call('POST', '/session', { body: { token: 'wrong-token-wrong-token-wrong-token' }, expect: 401, code: 'UNAUTHENTICATED' });
+  const signedIn = await call('POST', '/session', { body: { token: A.token }, expect: 200 });
+  assert.equal(signedIn.data.workspace, A.id);
+  assert.match(signedIn.headers.get('set-cookie'), /semak_workspace=.*HttpOnly/i);
+  await call('DELETE', '/session', { expect: 204 });
+  await call('GET', '/reconciliations', { expect: 401, code: 'UNAUTHENTICATED' });
+  pass('health, session sign-in and sign-out, 401 without a token');
+
+  // Stateless engine endpoints
+  const cases = (await call('GET', '/demo-cases', { tenant: A, expect: 200 })).data.cases;
+  await call('POST', '/demo-cases/' + cases[0].id + '/reconcile', { tenant: A, expect: 200 });
+  await call('POST', '/demo-cases/no-such-case/reconcile', { tenant: A, expect: 404, code: 'NOT_FOUND' });
+  const line = { lineNumber: 1, rawName: 'Rice 10kg', quantity: '2', unit: 'BAG', unitPrice: '30.00', netAmount: '60.00' };
+  await call('POST', '/reconcile', { tenant: A, body: { poLines: [line], doLines: [line], invoiceLines: [line] }, expect: 200 });
+  await call('POST', '/reconcile', { tenant: A, body: { poLines: [] }, expect: 400, code: 'VALIDATION_ERROR' });
+  pass('demo cases and structured reconcile');
+
+  // Upload, validation and idempotent replay
+  await call('POST', '/reconciliations', { tenant: A, form: uploadForm({ branch: false }), expect: 400, code: 'VALIDATION_ERROR' });
+  const bad = new FormData();
+  bad.set('po', new Blob([Buffer.from('MZ not a pdf at all')], { type: 'application/pdf' }), 'po.pdf');
+  await call('POST', '/reconciliations', { tenant: A, form: bad, expect: 400, code: 'FILE_REJECTED' });
+  await call('POST', '/reconciliations', { tenant: A, form: new FormData(), expect: 400, code: 'VALIDATION_ERROR' });
+  const uploadKey = randomUUID();
+  const sample = (await call('POST', '/reconciliations', { tenant: A, form: uploadForm(), headers: { 'Idempotency-Key': uploadKey }, expect: 202 })).data;
+  assert.equal(sample.snapshot.netDifference, '180.00');
+  assert.equal(sample.snapshot.payableAmount, '980.00');
+  const replay = await call('POST', '/reconciliations', { tenant: A, form: uploadForm(), headers: { 'Idempotency-Key': uploadKey }, expect: 202 });
+  assert.equal(replay.headers.get('idempotent-replayed'), 'true');
+  assert.deepEqual(replay.data, sample);
+  await call('POST', '/reconciliations', { tenant: A, form: uploadForm({ clean: true }), headers: { 'Idempotency-Key': uploadKey }, expect: 409, code: 'IDEMPOTENCY_KEY_REUSED' });
+  await call('POST', '/reconciliations', { tenant: A, form: uploadForm(), headers: { 'Idempotency-Key': ' bad key ' }, expect: 400, code: 'VALIDATION_ERROR' });
+  const listed = (await call('GET', '/reconciliations', { tenant: A, expect: 200 })).data.records;
+  assert.equal(listed.filter((record) => record.id === sample.reconciliationId).length, 1);
+  assert.equal(listed.length, 1, 'a replayed upload must not create a second record');
+  pass('upload RM180 sample; same Idempotency-Key replays without a new record; different files → IDEMPOTENCY_KEY_REUSED');
+
+  const rec = '/reconciliations/' + sample.reconciliationId;
+  await call('GET', rec, { tenant: A, expect: 200 });
+  await call('GET', rec + '/documents/po/preview', { tenant: A, expect: 200 });
+  await call('GET', rec + '/documents/receipt/preview', { tenant: A, expect: 404, code: 'NOT_FOUND' });
+  await call('GET', rec + '/export', { tenant: A, expect: 409, code: 'NO_SNAPSHOT' });
+  await call('GET', '/reconciliations/' + randomUUID(), { tenant: A, expect: 404, code: 'NOT_FOUND' });
+  await call('GET', rec, { tenant: B, expect: 404, code: 'NOT_FOUND' });
+  pass('record, preview, export-before-audit, unknown id and other workspace');
+
+  // Corrections require the current revision
+  // A correction that keeps the value, so the RM180 sample stays intact.
+  const detail = (await call('GET', rec, { tenant: A })).data;
+  const sameName = { role: 'invoice', lineNumber: 1, field: 'rawName', value: detail.input.invoiceLines[0].rawName, reason: 'contract check' };
+  await call('PATCH', rec + '/inputs', { tenant: A, body: { changedBy: 'fin', changes: [sameName] }, expect: 400, code: 'VALIDATION_ERROR' });
+  await call('PATCH', rec + '/inputs', { tenant: A, body: { expectedRevision: 99, changedBy: 'fin', changes: [sameName] }, expect: 409, code: 'REVISION_CONFLICT' });
+  const patched = (await call('PATCH', rec + '/inputs', { tenant: A, body: { expectedRevision: detail.revision, changedBy: 'fin', changes: [sameName] }, expect: 200 })).data;
+  assert.equal(patched.snapshot.netDifference, '180.00');
+  await call('PATCH', rec + '/inputs', { tenant: A, body: { expectedRevision: patched.revision, changedBy: 'fin', changes: [{ ...sameName, lineNumber: 99 }] }, expect: 404, code: 'NOT_FOUND' });
+  await call('POST', rec + '/conversions', { tenant: A, body: { productKey: 'x', fromUnit: 'CTN', toUnit: 'BTL', numerator: '12', denominator: '1', confirmedBy: 'fin' }, expect: 400, code: 'VALIDATION_ERROR' });
+  await call('POST', rec + '/conversions', { tenant: A, body: { expectedRevision: 1, productKey: 'x', fromUnit: 'CTN', toUnit: 'BTL', numerator: '12', denominator: '1', confirmedBy: 'fin' }, expect: 409, code: 'REVISION_CONFLICT' });
+  await call('POST', rec + '/conversions', { tenant: A, body: { expectedRevision: patched.revision, productKey: 'x', fromUnit: 'CTN', toUnit: 'CTN', numerator: '1', denominator: '1', confirmedBy: 'fin' }, expect: 400, code: 'VALIDATION_ERROR' });
+  pass('corrections and conversions: missing revision → 400, old revision → 409 REVISION_CONFLICT');
+
+  // Concurrent writes with the same revision: exactly one wins, the rest get a documented 409.
+  const racers = await Promise.all(Array.from({ length: 5 }, () => call('PATCH', rec + '/inputs', {
+    tenant: A, body: { expectedRevision: patched.revision, changedBy: 'fin', changes: [sameName] } })));
+  assert.equal(racers.filter((r) => r.status === 200).length, 1, JSON.stringify(racers.map((r) => r.status)));
+  assert.ok(racers.every((r) => r.status === 200 || (r.status === 409 && ['STATE_CONFLICT', 'REVISION_CONFLICT'].includes(r.data.error.code))));
+  const afterRace = (await call('GET', rec, { tenant: A, expect: 200 })).data;
+  assert.equal(afterRace.revision, patched.revision + 1);
+  assert.equal(afterRace.inputChanges.length, patched.changes.length + 1);
+  pass('5 concurrent edits on one revision: 1 saved, 4 rejected with 409, history has exactly one new entry');
+
+  // Audit and review
+  const firstAudit = (await call('POST', rec + '/reconcile', { tenant: A, body: {}, expect: 200 })).data;
+  await call('POST', rec + '/reconcile', { tenant: A, body: { expectedRevision: 1 }, expect: 409, code: 'REVISION_CONFLICT' });
+  const audit = (await call('POST', rec + '/reconcile', { tenant: A, expect: 200 })).data;
+  assert.equal(audit.snapshot.netDifference, '180.00');
+  const decisions = audit.findings.map(({ type, productKey }) => ({ type, productKey, status: 'needs_information', note: 'Ask supplier' }));
+  const reviewBody = { expectedRevision: audit.revision, auditRunId: audit.auditRunId, decision: 'hold', reviewedBy: 'Contract reviewer', receiptConfirmed: true, findingDecisions: decisions };
+  await call('POST', rec + '/reviews', { tenant: A, body: { ...reviewBody, expectedRevision: undefined }, expect: 400, code: 'VALIDATION_ERROR' });
+  const stale = await call('POST', rec + '/reviews', { tenant: A, body: { ...reviewBody, expectedRevision: firstAudit.revision }, expect: 409, code: 'REVISION_CONFLICT' });
+  assert.deepEqual(stale.data.error.details, { currentRevision: audit.revision, currentStatus: 'finance_review' });
+  await call('POST', rec + '/reviews', { tenant: A, body: { ...reviewBody, auditRunId: firstAudit.auditRunId }, expect: 409, code: 'STALE_AUDIT_RUN' });
+  await call('POST', rec + '/reviews', { tenant: A, body: { ...reviewBody, decision: 'pay' }, expect: 400, code: 'VALIDATION_ERROR' });
+  const blocked = await call('POST', rec + '/reviews', { tenant: A, body: { ...reviewBody, decision: 'approve' }, expect: 409, code: 'UNRESOLVED_FINDINGS' });
+  assert.ok(blocked.data.error.details.unresolved.length >= 2);
+  const reviewKey = randomUUID();
+  const held = (await call('POST', rec + '/reviews', { tenant: A, body: reviewBody, headers: { 'Idempotency-Key': reviewKey }, expect: 200 })).data;
+  assert.equal(held.status, 'on_hold');
+  const heldAgain = await call('POST', rec + '/reviews', { tenant: A, body: reviewBody, headers: { 'Idempotency-Key': reviewKey }, expect: 200 });
+  assert.equal(heldAgain.headers.get('idempotent-replayed'), 'true');
+  assert.deepEqual(heldAgain.data, held);
+  const duplicate = await call('POST', rec + '/reviews', { tenant: A, body: reviewBody, expect: 409, code: 'REVISION_CONFLICT' });
+  assert.deepEqual(duplicate.data.error.details, { currentRevision: held.revision, currentStatus: 'on_hold' });
+  await call('POST', rec + '/reviews', { tenant: A, body: { ...reviewBody, expectedRevision: held.revision }, expect: 409, code: 'INVALID_STATE' });
+  assert.match((await call('GET', rec + '/export', { tenant: A, expect: 200 })).data.toString('utf8'), /180\.00/);
+  pass('review: missing revision 400, old revision 409 with current revision/status, stale audit run, unresolved findings, hold, replay, double submit');
+
+  await call('POST', rec + '/retry', { tenant: A, body: {}, expect: 400, code: 'VALIDATION_ERROR' });
+  await call('POST', rec + '/retry', { tenant: A, body: { expectedRevision: held.revision }, expect: 409, code: 'INVALID_STATE' });
+  const garbled = new FormData();
+  garbled.set('branchId', 'branch-one');
+  garbled.set('supplierId', 'supplier-one');
+  garbled.set('po', new Blob([Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(400, 'x')])], { type: 'application/pdf' }), 'po.pdf');
+  const failed = (await call('POST', '/reconciliations', { tenant: A, form: garbled, expect: 202 })).data;
+  assert.equal(failed.status, 'failed');
+  await call('POST', '/reconciliations/' + failed.reconciliationId + '/reconcile', { tenant: A, expect: 409, code: 'NO_VALID_INPUT' });
+  await call('POST', '/reconciliations/' + failed.reconciliationId + '/retry', { tenant: A, body: { expectedRevision: failed.revision }, expect: 200 });
+  pass('retry: failed record retried; non-failed record → INVALID_STATE');
+
+  // Clean invoice: conversion, approval rules, duplicate invoice, read-only
+  const clean = (await call('POST', '/reconciliations', { tenant: A, form: uploadForm({ clean: true, invoiceNumber: 'INV-1002' }), expect: 202 })).data;
+  const cleanPath = '/reconciliations/' + clean.reconciliationId;
+  const converted = (await call('POST', cleanPath + '/conversions', { tenant: A, body: { expectedRevision: clean.revision, productKey: 'Unused item', fromUnit: 'CTN', toUnit: 'BTL', numerator: '12', denominator: '1', confirmedBy: 'fin' }, expect: 200 })).data;
+  const cleanAudit = (await call('POST', cleanPath + '/reconcile', { tenant: A, body: { expectedRevision: converted.revision }, expect: 200 })).data;
+  const approve = { expectedRevision: cleanAudit.revision, auditRunId: cleanAudit.auditRunId, decision: 'approve', reviewedBy: 'Contract reviewer', findingDecisions: [] };
+  await call('POST', cleanPath + '/reviews', { tenant: A, body: { ...approve, receiptConfirmed: false }, expect: 409, code: 'RECEIPT_UNCONFIRMED' });
+  const approved = (await call('POST', cleanPath + '/reviews', { tenant: A, body: { ...approve, receiptConfirmed: true }, expect: 200 })).data;
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.intelligence.comparisons.length, 3);
+  await call('PATCH', cleanPath + '/inputs', { tenant: A, body: { expectedRevision: approved.revision, changedBy: 'fin', changes: [sameName] }, expect: 409, code: 'READ_ONLY' });
+  await call('POST', cleanPath + '/reconcile', { tenant: A, expect: 409, code: 'READ_ONLY' });
+  const again = (await call('POST', '/reconciliations', { tenant: A, form: uploadForm({ clean: true, invoiceNumber: 'INV-1002' }), expect: 202 })).data;
+  const againAudit = (await call('POST', '/reconciliations/' + again.reconciliationId + '/reconcile', { tenant: A, expect: 200 })).data;
+  await call('POST', '/reconciliations/' + again.reconciliationId + '/reviews', { tenant: A, body: { ...approve, expectedRevision: againAudit.revision, auditRunId: againAudit.auditRunId, receiptConfirmed: true }, expect: 409, code: 'DUPLICATE_INVOICE' });
+  const otherWorkspace = (await call('POST', '/reconciliations', { tenant: B, form: uploadForm({ clean: true, invoiceNumber: 'INV-1002' }), expect: 202 })).data;
+  const otherAudit = (await call('POST', '/reconciliations/' + otherWorkspace.reconciliationId + '/reconcile', { tenant: B, expect: 200 })).data;
+  await call('POST', '/reconciliations/' + otherWorkspace.reconciliationId + '/reviews', { tenant: B, body: { ...approve, expectedRevision: otherAudit.revision, auditRunId: otherAudit.auditRunId, receiptConfirmed: true }, expect: 200 });
+  await call('POST', cleanPath + '/reviews', { tenant: B, body: approve, expect: 404, code: 'NOT_FOUND' });
+  pass('approval: receipt required, price comparisons, read-only after approval, duplicate invoice blocked, other workspace independent');
+
+  // Logs and prices
+  assert.ok((await call('GET', '/agents/runs', { tenant: A, expect: 200 })).data.runs.length > 0);
+  assert.ok((await call('GET', '/agents/runs?reconciliationId=' + clean.reconciliationId, { tenant: A, expect: 200 })).data.runs.every((run) => run.reconciliationId === clean.reconciliationId));
+  const prices = (await call('GET', '/intelligence/price-history', { tenant: A, expect: 200 })).data;
+  assert.equal(prices.observations.length, 3);
+  await call('GET', '/no-such-endpoint', { tenant: A, expect: 404, code: 'NOT_FOUND' });
+  pass('agent runs, price history, unknown endpoint');
+
+  const notExercised = [...documented].filter((route) => ![...exercised].map(normalise).includes(route));
+  assert.deepEqual(notExercised, [], 'Documented operations this check did not call');
+  console.log(`Contract verification passed: ${exercised.size} operations called, every response matched docs/openapi.json.`);
+} finally {
+  if (server.exitCode === null) { const done = once(server, 'exit'); server.kill(); await done; }
+  await rm(directory, { recursive: true, force: true });
+}

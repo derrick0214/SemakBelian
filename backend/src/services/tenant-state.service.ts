@@ -3,12 +3,15 @@ import type { RequestHandler } from 'express';
 import type { AgentTask } from './agent-task-log.service.js';
 import type { PriceObservation } from '../agents/intelligence.price.js';
 import type { StoredReconciliation } from '../routes/reconciliations.js';
+import type { IdempotencyRecord } from './idempotency.service.js';
 
 export interface TenantState {
   mode: 'demo' | 'workspace';
   reconciliations: Record<string, StoredReconciliation>;
   priceHistory: PriceObservation[];
   tasks: AgentTask[];
+  /** Stored responses for Idempotency-Key retries, keyed by method, path and key. */
+  idempotency?: Record<string, IdempotencyRecord>;
 }
 
 interface StateRepository {
@@ -61,7 +64,7 @@ export function bindTenant(repository: StateRepository, identify: (authorization
   return async (req, res, next) => {
     const tenant = identify(req.get('Authorization'), req.get('Cookie'));
     if (!tenant) {
-      res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Sign in to the workspace', requestId: 'tenant' } });
+      res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Sign in to the workspace', requestId: res.locals.requestId } });
       return;
     }
     try {
@@ -74,7 +77,7 @@ export function bindTenant(repository: StateRepository, identify: (authorization
             if (saved) send(value);
             else {
               res.status(409);
-              send({ error: { code: 'STATE_CONFLICT', message: 'Workspace changed. Refresh and retry.', requestId: 'tenant' } });
+              send({ error: { code: 'STATE_CONFLICT', message: 'Workspace changed. Refresh and retry.', requestId: res.locals.requestId } });
             }
           }).catch(next);
           return res;

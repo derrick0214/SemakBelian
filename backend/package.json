@@ -26,6 +26,8 @@
     "@types/node": "^22.10.0",
     "@types/pdf-parse": "^1.1.5",
     "@types/pg": "8.23.1",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
