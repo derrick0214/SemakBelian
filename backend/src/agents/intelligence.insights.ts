@@ -1,6 +1,6 @@
 import { d } from '../engines/decimal.js';
 import { comparePrices, type PriceComparison, type PriceObservation } from './intelligence.price.js';
-import { allowedNumbers, figuresIn, unsupportedFigures } from '../services/ai-guard.service.js';
+import { allowedNumbers, figuresIn, foreignCurrency, unsupportedFigures } from '../services/ai-guard.service.js';
 import { LANGUAGES, type Language } from './audit.narrative.js';
 
 /**
@@ -63,11 +63,13 @@ export function insightsSystemPrompt(language: Language) {
     'You receive price facts computed from finance-approved supplier invoices. The figures are correct.',
     `Write in ${LANGUAGES[language]}. Be practical and brief, for a restaurant owner or purchasing manager.`,
     'Use only the figures given, written exactly as given. Never calculate, total, forecast or invent a figure, percentage, date, supplier or market price.',
+    'Write every amount with the RM prefix exactly as given (for example RM180.00), in every language. Never use another currency symbol or word such as 元, yuan, $ or ringgit. Keep units as given (CTN, BAG, PKT, KG); do not translate them.',
     'When a product has no earlier price to compare with, say so instead of judging the price.',
     'A suggestion is a negotiation or purchasing point the business could raise with the supplier, such as asking about a price rise or confirming an agreed price. Do not claim savings.',
     'Return raw JSON only, no markdown, in this shape:',
     '{"summary":"2-3 sentences","items":[{"supplierId":"<as given>","productKey":"<as given>","insight":"1 sentence","suggestion":"1 sentence"}]}',
     'Include at most one item per product given; leave out products with nothing useful to say.',
+    `Every text value (summary, insight, suggestion) must be written in ${LANGUAGES[language]}, even though the data is in English. Keep product and supplier names as given.`,
   ].join('\n');
 }
 
@@ -99,11 +101,12 @@ export function validateInsights(raw: unknown, facts: PriceFact[]): Insights {
     if (!fact || !insight || !suggestion || items.some((i) => i.supplierId === fact.supplierId && i.productKey === fact.productKey)) continue;
     items.push({ supplierId: fact.supplierId, productKey: fact.productKey, insight, suggestion });
   }
-  const allowed = [
-    ...allowedNumbers(facts.map((f) => [f.latestPrice, f.lowestPrice, f.highestPrice, f.observations, f.comparison.baselinePrice, f.comparison.priceChangePct])),
-    ...figuresIn(facts.flatMap((f) => [f.productKey, f.supplierId, f.firstDate, f.latestDate, f.comparison.baselineDate ?? '', ...f.branches])),
-  ];
-  const bad = unsupportedFigures([summary, ...items.flatMap((i) => [i.insight, i.suggestion])].join('\n'), allowed);
+  const money = allowedNumbers(facts.map((f) => [f.latestPrice, f.lowestPrice, f.highestPrice, f.observations, f.comparison.baselinePrice, f.comparison.priceChangePct]));
+  const other = figuresIn(facts.flatMap((f) => [f.productKey, f.supplierId, f.firstDate, f.latestDate, f.comparison.baselineDate ?? '', ...f.branches]));
+  const written = [summary, ...items.flatMap((i) => [i.insight, i.suggestion])].join('\n');
+  const currency = foreignCurrency(written);
+  if (currency) throw new InsightsRejected(`The AI analysis wrote an amount in another currency ("${currency}"); it was not shown`);
+  const bad = unsupportedFigures(written, money, other);
   if (bad.length) throw new InsightsRejected(`The AI analysis used figures not in the approved price facts (${bad.slice(0, 3).join(', ')}); it was not shown`);
   return { summary, items };
 }

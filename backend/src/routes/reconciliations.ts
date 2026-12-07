@@ -380,6 +380,29 @@ router.post('/reconciliations/:id/pairing-suggestions', async (req, res) => {
   });
 });
 
+/**
+ * Asks once more when a reply is rejected (incomplete, not JSON, or a figure the engine did not
+ * calculate): such replies are occasional, and a second answer is usually usable. Only the shape of
+ * a rejected reply is logged, never its text.
+ */
+async function askValidated<T>(config: NonNullable<ReturnType<typeof ilmuConfig>>, system: string, user: string, validate: (data: unknown) => T) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const reply = await chatJson(config, system, user, 3000);
+      try {
+        return { value: validate(reply.data), model: reply.model, attempts: attempt };
+      } catch (rejected) {
+        const keys = reply.data && typeof reply.data === 'object' ? Object.keys(reply.data).join(',') : typeof reply.data;
+        console.warn(`[ilmu] reply rejected (attempt ${attempt}, keys: ${keys}): ${(rejected as Error).message}`);
+        throw rejected;
+      }
+    } catch (err) {
+      const retry = attempt < 2 && (err instanceof NarrativeRejected || err instanceof InsightsRejected || (err instanceof IlmuError && /not JSON|empty reply/.test(err.message)));
+      if (!retry) throw err;
+    }
+  }
+}
+
 function language(value: unknown, res: Response): Language | null {
   if (value === undefined) return 'en';
   if (typeof value === 'string' && Object.hasOwn(LANGUAGES, value)) return value as Language;
@@ -429,10 +452,9 @@ router.post('/reconciliations/:id/audit-narrative', async (req, res) => {
     snapshot: rec.snapshot, findings: rec.investigatedFindings,
   };
   await withIlmu(res, 'audit', rec.id, rec.inputVersion, 'draft_audit_narrative()', async (config) => {
-    const reply = await chatJson(config, narrativeSystemPrompt(lang), narrativePrompt(context), 3000);
-    const narrative = validateNarrative(reply.data, context);
-    return { summary: { model: reply.model, language: lang, findings: narrative.findings.length },
-      body: { ...base, model: reply.model, narrative } };
+    const reply = await askValidated(config, narrativeSystemPrompt(lang), narrativePrompt(context, lang), (data) => validateNarrative(data, context));
+    return { summary: { model: reply.model, language: lang, findings: reply.value.findings.length, attempts: reply.attempts },
+      body: { ...base, model: reply.model, narrative: reply.value } };
   });
 });
 
@@ -615,10 +637,9 @@ router.post('/intelligence/insights', async (req, res) => {
   const facts = priceFacts(tenantState().priceHistory);
   if (facts.length === 0) return res.json({ language: lang, model: null, facts, insights: null, reason: 'No approved prices yet. Approve an invoice first.' });
   await withIlmu(res, 'intelligence', null, null, 'write_price_insights()', async (config) => {
-    const reply = await chatJson(config, insightsSystemPrompt(lang), insightsPrompt(facts), 3000);
-    const insights = validateInsights(reply.data, facts);
-    return { summary: { model: reply.model, language: lang, facts: facts.length, items: insights.items.length },
-      body: { language: lang, model: reply.model, facts, insights } };
+    const reply = await askValidated(config, insightsSystemPrompt(lang), insightsPrompt(facts), (data) => validateInsights(data, facts));
+    return { summary: { model: reply.model, language: lang, facts: facts.length, items: reply.value.items.length, attempts: reply.attempts },
+      body: { language: lang, model: reply.model, facts, insights: reply.value } };
   });
 });
 

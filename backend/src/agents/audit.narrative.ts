@@ -1,6 +1,7 @@
-import type { ReconciliationSnapshot } from '../../../shared/types/reconciliation.js';
+import type { Finding, ReconciliationSnapshot } from '../../../shared/types/reconciliation.js';
+import { d } from '../engines/decimal.js';
 import type { InvestigatedFinding } from './audit.investigation.js';
-import { allowedNumbers, figuresIn, unsupportedFigures } from '../services/ai-guard.service.js';
+import { allowedNumbers, figuresIn, foreignCurrency, moneyIn, unsupportedFigures } from '../services/ai-guard.service.js';
 
 /**
  * Audit Agent write-up (blueprint §6.4). From the engine's findings and the agent's
@@ -25,23 +26,35 @@ export interface NarrativeContext {
   findings: InvestigatedFinding[];
 }
 
+/** Per-unit price difference, calculated here so the model never has to subtract prices itself. */
+export function unitPriceDifference(finding: Pick<Finding, 'poUnitPrice' | 'invoiceUnitPrice'>): string | null {
+  if (!finding.poUnitPrice || !finding.invoiceUnitPrice) return null;
+  try {
+    return d(finding.invoiceUnitPrice).minus(finding.poUnitPrice).toFixed(2);
+  } catch {
+    return null;
+  }
+}
+
 export function narrativeSystemPrompt(language: Language) {
   return [
     'You are the Audit Agent of a procurement reconciliation tool for Malaysian food and beverage businesses.',
     'You receive the result of a three-way match between a purchase order (PO), a signed delivery order (DO) and a supplier invoice. The amounts were calculated by a rule engine and are correct.',
     `Write in ${LANGUAGES[language]}. Be factual, polite and brief.`,
-    'Use only the figures given to you, written exactly as given (for example RM90.00). Never calculate, round, total or invent a figure, date or document number.',
+    'Use only the figures given to you, written exactly as given (for example RM90.00). Never calculate, round, total or invent a figure, date or document number. If a figure you would like is not given, describe it in words instead.',
+    'Write every amount with the RM prefix exactly as given (for example RM180.00), in every language. Never use another currency symbol or word such as 元, yuan, $ or ringgit. Keep units as given (CTN, BAG, PKT, KG); do not translate them.',
     'Do not say the supplier is at fault or acted dishonestly; describe the difference and what evidence would resolve it.',
     'Do not approve, reject or promise payment.',
     'Return raw JSON only, no markdown, in this shape:',
     '{"summary":"2-3 sentences for the finance team","findings":[{"type":"<finding type as given>","productKey":"<product as given>","explanation":"1-2 sentences"}],"supplierMessage":{"subject":"one line","body":"a short message to the supplier asking them to confirm or correct the invoice, referencing the document numbers and the differences"}}',
     'Include one entry in findings for every finding you were given, and no others.',
+    `Every text value (summary, each explanation, subject and body) must be written in ${LANGUAGES[language]}, even though the data is in English. Keep product names and document numbers as given.`,
   ].join('\n');
 }
 
-export function narrativePrompt(context: NarrativeContext) {
+export function narrativePrompt(context: NarrativeContext, language: Language = 'en') {
   const { snapshot, documents } = context;
-  return JSON.stringify({
+  return `Write the JSON in ${LANGUAGES[language]}.\n\n` + JSON.stringify({
     supplier: context.supplierId,
     documents,
     totals: {
@@ -58,6 +71,7 @@ export function narrativePrompt(context: NarrativeContext) {
       quantityDelta: f.quantityDelta ?? undefined,
       poUnitPrice: f.poUnitPrice ? 'RM' + f.poUnitPrice : undefined,
       invoiceUnitPrice: f.invoiceUnitPrice ? 'RM' + f.invoiceUnitPrice : undefined,
+      unitPriceDifference: unitPriceDifference(f) ? 'RM' + unitPriceDifference(f) : undefined,
       engineDescription: f.description,
       evidence: f.evidence.map((e) => `${e.role.toUpperCase()} line ${e.lineNumber}${e.sourceText ? ': ' + e.sourceText : ''}`),
       investigation: f.investigation.map((step) => step.result),
@@ -83,15 +97,18 @@ export function validateNarrative(raw: unknown, context: NarrativeContext): Audi
     if (!explanation || !known.has(key) || findings.some((f) => f.type + '|' + f.productKey === key)) continue;
     findings.push({ type: known.get(key)!.type, productKey: known.get(key)!.productKey, explanation });
   }
-  const allowed = [
+  const sourceText = context.findings.flatMap((f) => [f.productKey, f.description, ...f.investigation.map((s) => s.result), ...f.evidence.map((e) => e.sourceText ?? '')]);
+  const money = [
     ...allowedNumbers(context.snapshot.payableAmount, context.snapshot.invoiceTotal, context.snapshot.netDifference,
       context.snapshot.quantityDifferenceTotal, context.snapshot.priceDifferenceTotal,
-      context.findings.map((f) => [f.amount, f.quantityDelta, f.poUnitPrice, f.invoiceUnitPrice])),
-    ...figuresIn(context.findings.flatMap((f) => [f.productKey, f.description, ...f.investigation.map((s) => s.result),
-      ...f.evidence.map((e) => e.sourceText ?? '')]), Object.values(context.documents).join(' ')),
+      context.findings.map((f) => [f.amount, f.quantityDelta, f.poUnitPrice, f.invoiceUnitPrice, unitPriceDifference(f)])),
+    ...moneyIn(sourceText),
   ];
+  const other = figuresIn(sourceText, Object.values(context.documents).join(' '));
   const all = [summary, subject, body, ...findings.map((f) => f.explanation)].join('\n');
-  const bad = unsupportedFigures(all, allowed);
+  const currency = foreignCurrency(all);
+  if (currency) throw new NarrativeRejected(`The AI draft wrote an amount in another currency ("${currency}"); it was not shown`);
+  const bad = unsupportedFigures(all, money, other);
   if (bad.length) throw new NarrativeRejected(`The AI draft used figures the engine did not calculate (${bad.slice(0, 3).join(', ')}); it was not shown`);
   return { summary, findings, supplierMessage: { subject, body } };
 }

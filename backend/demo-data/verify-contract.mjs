@@ -46,6 +46,7 @@ console.log(`  ok  ${documented.size} routes implemented and documented`);
 let ilmuMode = 'pairs';
 const ilmuRequests = [];
 const visionQueue = [];
+let inventedOnce = false;
 const narrativeReply = (figure) => JSON.stringify({
   summary: `The invoice is RM180.00 above the reference amount of RM980.00${figure ? `; expect a credit note of ${figure}` : ''}.`,
   findings: [
@@ -69,7 +70,8 @@ const ilmu = createServer((req, res) => {
       return reply(200, { model: 'ilmu-vision-v1.3', choices: [{ message: { content: visionQueue.shift() ?? '' } }] });
     }
     if (system.includes('Audit Agent')) {
-      return reply(200, { model: 'ilmu-mini-v3.3', choices: [{ message: { content: narrativeReply(ilmuMode === 'invent-figure' ? 'RM200.00' : '') } }] });
+      const invent = ilmuMode === 'invent-figure' || (ilmuMode === 'invent-once' && (inventedOnce = !inventedOnce));
+      return reply(200, { model: 'ilmu-mini-v3.3', choices: [{ message: { content: narrativeReply(invent ? 'RM200.00' : '') } }] });
     }
     if (system.includes('Intelligence Agent')) {
       const facts = JSON.parse(body.messages[1].content);
@@ -397,10 +399,15 @@ try {
   assert.match(narrativeSent.messages[1].content, /"difference": "RM180\.00"/);
   assert.equal(ilmuRequests.at(-1).headers['x-ilmu-no-capture'], 'true');
   ilmuMode = 'invent-figure';
+  const askedBefore = ilmuRequests.length;
   const invented = await call('POST', rec + '/audit-narrative', { tenant: A, expect: 503, code: 'AI_UNAVAILABLE' });
   assert.match(invented.data.error.message, /RM200\.00/);
+  assert.equal(ilmuRequests.length, askedBefore + 2, 'a rejected draft is asked for once more, then refused');
+  ilmuMode = 'invent-once';
+  const recovered = (await call('POST', rec + '/audit-narrative', { tenant: A, body: { language: 'en' }, expect: 200 })).data;
+  assert.ok(recovered.narrative.summary.includes('RM180.00') && !recovered.narrative.summary.includes('RM200.00'));
   ilmuMode = 'pairs';
-  pass('Audit Agent write-up: language chosen, engine figures sent, invented finding dropped; a draft with RM200.00 (not calculated) is refused');
+  pass('Audit Agent write-up: language chosen, engine figures sent, invented finding dropped; a draft with RM200.00 is asked again, then refused; a good second answer is shown');
 
   // Intelligence Agent insights from approved prices.
   const insight = (await call('POST', '/intelligence/insights', { tenant: A, body: { language: 'zh' }, expect: 200 })).data;

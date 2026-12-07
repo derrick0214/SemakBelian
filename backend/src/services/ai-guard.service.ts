@@ -31,19 +31,43 @@ export function allowedNumbers(...sources: unknown[]): Decimal[] {
   return values;
 }
 
-/** Returns the figures in text that match no allowed value (allowing rounding to 0-2 decimals). */
-export function unsupportedFigures(text: string, allowed: Decimal[]): string[] {
+/**
+ * Returns the figures in text that match no allowed value (allowing rounding to 0-2 decimals).
+ * An amount with RM or % must be one of the money values: engine results, or an RM amount
+ * printed on the source document. A bare decimal may also repeat a number from a product
+ * name or document number (other), so "Tepung 1.5kg" passes but "RM5.00" from "5L" does not.
+ */
+export function unsupportedFigures(text: string, money: Decimal[], other: Decimal[] = []): string[] {
   const bad: string[] = [];
+  const matches = (list: Decimal[], value: Decimal) => list.some((a) => a.eq(value) || [0, 1, 2].some((dp) => a.toDecimalPlaces(dp).eq(value)));
   for (const match of text.matchAll(FIGURE)) {
     const [whole, currency, number, percent] = match;
-    const checked = currency || percent || number.includes('.') || number.includes(',');
-    if (!checked) continue;
+    const tagged = Boolean(currency || percent);
+    if (!tagged && !number.includes('.') && !number.includes(',')) continue;
     const value = normalise(number);
     if (!value) continue;
-    const ok = allowed.some((a) => a.eq(value) || [0, 1, 2].some((dp) => a.toDecimalPlaces(dp).eq(value)));
-    if (!ok) bad.push(whole.trim());
+    if (!(matches(money, value) || (!tagged && matches(other, value)))) bad.push(whole.trim());
   }
   return bad;
+}
+
+/** RM amounts printed in source text, e.g. "RM900.00" on an invoice line, which a draft may quote. */
+export function moneyIn(...texts: Array<string | string[]>): Decimal[] {
+  const values: Decimal[] = [];
+  for (const text of texts.flat()) {
+    for (const match of text.matchAll(/RM\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi)) {
+      const value = normalise(match[1]);
+      if (value) values.push(value);
+    }
+  }
+  return values;
+}
+
+/** Currency symbols and words other than RM. A figure with the wrong currency misleads as much as a wrong figure. */
+const OTHER_CURRENCY = /[¥$€£]|元|人民币|美元|新币|\b(?:USD|SGD|CNY|RMB|EUR|GBP|IDR|THB|yuan|dollars?)\b/i;
+
+export function foreignCurrency(text: string): string | null {
+  return text.match(OTHER_CURRENCY)?.[0] ?? null;
 }
 
 /**

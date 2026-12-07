@@ -7,13 +7,19 @@ import { parseLineItems } from '../src/services/document-reader.service.js';
 import type { PriceObservation } from '../src/agents/intelligence.price.js';
 
 describe('figure guard', () => {
-  const allowed = [...allowedNumbers('180.00', '90.00', { pct: '20.00' }), ...figuresIn('Tepung 1.5kg')];
+  const money = allowedNumbers('180.00', '90.00', { pct: '20.00' });
+  const other = figuresIn('Tepung 1.5kg', 'Cooking Oil 5L');
   it('accepts engine figures, rounded forms, product-name numbers and unchecked whole numbers', () => {
-    expect(unsupportedFigures('Difference RM180.00 (RM180), 20% rise, Tepung 1.5kg, line 3, 20 CTN, 2026', allowed)).toEqual([]);
+    expect(unsupportedFigures('Difference RM180.00 (RM180), 20% rise, Tepung 1.5kg, line 3, 20 CTN, 2026', money, other)).toEqual([]);
     expect(unsupportedFigures('RM1,160.00', allowedNumbers('1160.00'))).toEqual([]);
   });
   it('rejects money, decimals and percentages the engine did not produce', () => {
-    expect(unsupportedFigures('You were overcharged RM200.00, about 18.5% or 0.75 per unit', allowed)).toEqual(['RM200.00', '18.5%', '0.75']);
+    expect(unsupportedFigures('You were overcharged RM200.00, about 18.5% or 0.75 per unit', money, other)).toEqual(['RM200.00', '18.5%', '0.75']);
+  });
+  it('does not let a number from a product name pass as money', () => {
+    // Seen live: "unit price difference of RM5.00" (45 - 40, never calculated by the engine) next to "Cooking Oil 5L".
+    expect(unsupportedFigures('perbezaan harga unit sebanyak RM5.00', money, other)).toEqual(['RM5.00']);
+    expect(unsupportedFigures('a 5% rise', money, other)).toEqual(['5%']);
   });
 });
 
@@ -51,6 +57,22 @@ describe('Audit Agent narrative', () => {
     const bad = { ...draft, summary: 'The supplier owes a credit note of RM200.00.' };
     expect(() => validateNarrative(bad, context)).toThrow(NarrativeRejected);
     expect(() => validateNarrative(bad, context)).toThrow(/RM200\.00/);
+  });
+  it('rejects a derived amount even when its digits appear in a product name', () => {
+    const derived = { ...draft, supplierMessage: { subject: 'INV-1001', body: 'The quantity is short by RM2.50.' } };
+    expect(() => validateNarrative(derived, context)).toThrow(/RM2\.50/);
+    // The unit price difference is calculated by code and given to the model, so it may be quoted.
+    expect(narrativePrompt(context)).toContain('"unitPriceDifference": "RM5.00"');
+    const perUnit = { ...draft, supplierMessage: { subject: 'INV-1001', body: 'The unit price differs by RM5.00.' } };
+    expect(validateNarrative(perUnit, context).supplierMessage.body).toContain('RM5.00');
+    const quoted = { ...draft, supplierMessage: { subject: 'INV-1001', body: 'Invoice line 1 shows RM900.00 for 20 CTN.' } };
+    expect(validateNarrative(quoted, context).supplierMessage.body).toContain('RM900.00');
+  });
+  it('rejects a draft that writes an amount in another currency', () => {
+    const yuan = { ...draft, summary: '发票比参考金额多出180.00元。' };
+    expect(() => validateNarrative(yuan, context)).toThrow(/another currency/);
+    expect(() => validateNarrative({ ...draft, summary: 'The difference is $180.00.' }, context)).toThrow(/another currency/);
+    expect(validateNarrative({ ...draft, summary: '发票比参考金额多出RM180.00。' }, context).summary).toContain('RM180.00');
   });
   it('rejects an incomplete reply', () => {
     expect(() => validateNarrative({ summary: 'x', findings: [] }, context)).toThrow(NarrativeRejected);
