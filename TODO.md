@@ -9,9 +9,18 @@
 - [x] 确定项目名称和核心业务链。
 - [x] 保存 [V3.0 产品蓝图](docs/product-blueprint-v3.md)。
 - [x] 定义 [数据库与业务规则契约](docs/implementation-contract.md)。
-- [x] 提交并验证 [OpenAPI 3.1 契约和样例](docs/openapi.json)。
+- [x] 提交并验证 [OpenAPI 3.1 契约](docs/openapi.json)。现为已实现接口的契约，含错误码表和调用顺序；早期目标设计保留在 [openapi-target.json](docs/openapi-target.json)。
 
 GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地验收和源码提交状态。
+
+验收命令（先 `npm ci && npm run build`）：
+
+| 命令 | 覆盖内容 |
+|---|---|
+| `npm test` | 29 项后端单元测试 |
+| `npm run verify` | 接口契约（19 个接口、并发、幂等）、本地 PGlite 持久化、release 冒烟 |
+| `npm run verify:postgres` | 对 `DATABASE_URL` 指向的 PostgreSQL 跑两家企业的完整流程和重启恢复 |
+| `node backend/demo-data/verify-deployment.mjs` | 对部署后的 URL 跑两家企业验收，重启后加 `--after-restart` |
 
 ## P0 · 三单核对可运行版本
 
@@ -22,7 +31,8 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [x] 补齐 PostgreSQL 迁移文件，包含企业、分店、单据、异常、复核和价格记录表。
 - [x] 在本地磁盘版 PostgreSQL 引擎验证记录、原件、审批、价格和日志能跨重启保存。
 - [ ] 在目标 PostgreSQL 实例验证连接、迁移和备份。将候选版的分企业 JSONB 快照迁移至正式业务表。
-  - 已在独立 PostgreSQL 16 服务器（非 PGlite）上通过 `verify-postgres.mjs`：两家虚构企业，RM180 差额、搁置、CSV、批准、重复发票拦截、价格历史；应用重启和数据库重启后原件、审批、CSV、价格均可恢复，互相访问返回 404。团队目标实例、备份和正式业务表迁移仍待完成。
+  - 已在独立 PostgreSQL 16 服务器（非 PGlite）上通过 `npm run verify:postgres`：两家虚构企业，RM180 差额、搁置、CSV、批准、重复发票拦截、价格历史；应用重启和数据库重启后原件、审批、CSV、价格均可恢复，互相访问返回 404。数据库断线后应用自动重连（此前会导致进程退出）。
+  - 仍待完成：团队目标实例上跑同一脚本、备份与恢复演练、迁移至正式业务表。
 - [x] 准备固定的正常交易、数量差、单价差、缺签收和单位不一致样例，保留三份虚构采购 PDF。
 - [x] 验证三单核对及 MYR 十进制计算。实测有差异的一行是 RM720 参考金额，整张三行样例的参考金额是 RM980。RM180 差额拆成数量差和单价差各 RM90。
 
@@ -33,6 +43,7 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [ ] 用脱敏的真实供应商单据验证模糊拍照、不同版式及马来文和中文混排。
 - [x] 实测核对结果的异常能引用原始 PDF 页码。
 - [ ] 用编译后的工作台复测手动修正、修改历史和重新核对。
+  - API 层已由 `docagent-e2e.ts` 覆盖（10/10）：修正数量和金额、保留修改历史、确认箱件换算后重新核对。界面上的修正操作还没有用浏览器实测。
 - [ ] 验证不同供应商的商品编码、中英马商品别名和包装规格。规则引擎已支持财务确认的箱件换算。
 
 ### 3. Audit Agent · 查差异并留证据
@@ -51,6 +62,7 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [x] 单元测试验证示例基准 RM40 到 RM48 为 +20%，缺可比样本时返回无基准。
 - [ ] 接入真实分店和供应商标识，用批准后的脱敏采购历史验证分析。
 - [ ] 从界面复测 Agent 失败重试及执行记录，确认已处理的文件和修正记录不会丢失。
+  - Agent 执行记录面板现在会在上传、修正、核对、审批后自动刷新，已用浏览器确认。重试只有 API（`POST /reconciliations/{id}/retry`，契约测试覆盖），界面上还没有重试入口。
 
 ### 5. 上线和真实用户验证
 
@@ -58,10 +70,14 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [x] 通过 29 项后端单元测试。
 - [x] 对照 OpenAPI 完成请求形状、版本校验和接口返回的一致性验收。`docs/openapi.json` 改为已实现接口的契约（原目标契约保留为 `docs/openapi-target.json`），`npm run verify:contract` 逐一校验 19 个接口的状态码、错误码和返回结构。记录写入必须带 `expectedRevision`，旧版本审批返回 409 `REVISION_CONFLICT` 并给出当前版本和状态。
 - [ ] 完成错单号、解析失败、重试、旧版本审批及企业访问隔离的端到端验收。
+  - 已覆盖：错误 PO 引用会标出待复核（`negative-e2e.ts`）；无法解析的 PDF 保留为 failed 记录并可重试；旧版本审批返回 409 `REVISION_CONFLICT`，旧核对结果返回 409 `STALE_AUDIT_RUN`；企业互访一律 404（`verify-contract`、`verify-postgres`、`verify-deployment`）。
+  - 待补：引用其他 PO 的单据在批准时被 `PO_REFERENCE_MISMATCH` 拦截的端到端测试。
 - [x] 验证两个本地工作区分别登录，并隔离核对记录、原件、CSV、价格和日志。
+- [x] 用浏览器实测编译后的工作台：登录、上传三份 PDF、显示 RM180、核对、搁置、CSV 下载，控制台无报错。界面显示规则版本，不再出现 "rule engine v?"。
 - [ ] 接入个人账号与财务角色。生产部署使用私有对象存储并验证访问隔离。
 - [ ] 在 Docker / Render 上部署验收版，检查公开 URL、健康检查和完整流程。
-  - 生产 Docker 镜像已在本地连独立 PostgreSQL 16 跑通 `verify-deployment.mjs`（两家企业、RM180、搁置、CSV、批准、隔离），重启容器后数据完整。`render.yaml` 已声明 `DATABASE_URL`、`SEMAK_TENANTS`。按 [部署说明](docs/deployment.md) 在 Render 部署并对公开 URL 跑同一脚本后再勾选。
+  - 生产 Docker 镜像已在本地连独立 PostgreSQL 16 跑通 `verify-deployment.mjs`（两家企业、RM180、搁置、CSV、批准、隔离），重启容器后数据完整，同一个库上重复跑也通过。`render.yaml` 已声明 `DATABASE_URL`、`SEMAK_TENANTS`。
+  - 待完成：按 [部署说明](docs/deployment.md) 建库、在 Render 部署，对公开 URL 跑 `verify-deployment.mjs`，重启服务后再跑 `--after-restart`，两次通过后勾选。
 - [x] 按项目决定，将当前候选版及测试资料直接提交至 GitHub `main`。
 - [ ] 经同意请一位团队以外的餐饮用户用脱敏资料实测，记录人工核对时间、确认的差异及用户反馈。
 - [ ] 准备两分钟演示素材，明确标注示例数据。若用于比赛，按实际提交规则保留开发记录和真实使用证据。
@@ -79,4 +95,9 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [ ] 批量处理、会计系统及 MyInvois 集成。
 - [ ] 完整角色权限、订阅收费和运营维护。
 
-**当前进度为已通过 OCR 及本地持久化验收的候选版。** 下一步在目标 PostgreSQL 与部署环境中验证持久化、个人权限和私有存储，再开展真实单据试点。
+**当前进度：** 候选版已通过 OCR、本地持久化、独立 PostgreSQL 和接口契约验收，生产镜像在本地模拟部署通过。
+
+**下一步：**
+1. 按 [部署说明](docs/deployment.md) 在 Render 部署团队测试版，连团队 PostgreSQL，用两家虚构企业跑线上验收。
+2. 补齐个人账号、财务角色和私有文件存储，然后才接收真实单据。
+3. 请一位餐饮用户用脱敏单据试用，记录核对耗时、确认的差额和识别问题。
