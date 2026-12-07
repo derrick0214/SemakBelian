@@ -1,0 +1,6 @@
+# Same-origin frontend and API. For synthetic demo data only.
+services:
+  - type: web
+    name: semakbelian
+    runtime: docker
+    healthCheckPath: /api/v1/health

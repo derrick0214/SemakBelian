@@ -1,0 +1,529 @@
+import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
+import { tenantState } from '../services/tenant-state.service.js';
+import type { Response } from 'express';
+import { reconcile, RULE_VERSION } from '../engines/reconciliation.engine.js';
+import { investigate, type InvestigatedFinding } from '../agents/audit.investigation.js';
+import { snapshotToCsv } from '../services/csv-export.service.js';
+import type { ReconciliationInput, ReconciliationSnapshot } from '../../../shared/types/reconciliation.js';
+import { DEMO_CASES } from '../config/demo-data.js';
+import { extractFromBuffer, type ExtractionResult } from '../services/document-reader.service.js';
+import { validateUpload, upload, MAX_FILE_SIZE } from '../services/upload.service.js';
+import type { DocumentRole } from '../../../shared/types/reconciliation.js';
+import { observationFromLine, comparePrices, PRICE_RULE_VERSION, type PriceObservation } from '../agents/intelligence.price.js';
+import { startTask, logTool, finishTask, listTasks } from '../services/agent-task-log.service.js';
+
+/**
+ * Reconciliation API (implementation-contract.md §5).
+ * In-memory store for V1 demo; PostgreSQL + Supabase wiring lands with
+ * the audit/finance endpoints. Every mutating call uses Idempotency-Key.
+ */
+const router = Router();
+type ExtractionSummary = Pick<ExtractionResult, 'documentNumber' | 'poReference' | 'documentDate' | 'missingFields' | 'needsManualReview' | 'source'> & {
+  lineCount: number;
+  error?: string;
+};
+
+export interface StoredReconciliation {
+  id: string;
+  branchId: string;
+  supplierId: string;
+  status: 'extracting' | 'input_review' | 'auditing' | 'finance_review' | 'approved' | 'on_hold' | 'failed';
+  revision: number;
+  inputVersion: number;
+  input: ReconciliationInput | null;
+  snapshot: ReconciliationSnapshot | null;
+  ruleVersion: string;
+  extraction: Partial<Record<DocumentRole, ExtractionSummary>>;
+  createdAt: string;
+  /** Audit Agent output for the current snapshot (audit_run equivalent). */
+  auditRunId?: string;
+  investigatedFindings?: InvestigatedFinding[];
+  blockers?: string[];
+  /** Finance review bound to the current audit run. */
+  review?: { decision: 'approve' | 'hold'; reviewedBy: string; decidedAt: string; note?: string; findingDecisions: Array<{ productKey: string; type: string; status: string; note?: string }> } | null;
+  /** Per-document line provenance from extraction. */
+  lineEvidence?: Record<string, Array<{ lineNumber: number; sourcePage: number; sourceText: string }>>;
+  /** Original uploaded files for authorized preview. */
+  files?: Partial<Record<DocumentRole, { buffer: Buffer; mimetype: string; originalname: string }>>;
+  /** Append-only field correction history (input_changes equivalent). */
+  inputChanges?: Array<{ at: string; changedBy: string; role: string; lineNumber: number; field: string; oldValue: string | null; newValue: string; reason?: string }>;
+  /** Confirmed packaging conversions (finance-approved). */
+  conversions?: Record<string, { numerator: string; denominator: string; fromUnit: string; toUnit: string; confirmedBy: string }>;
+}
+
+const nextId = randomUUID;
+function findReconciliation(id: string) {
+  const records = tenantState().reconciliations;
+  return Object.hasOwn(records, id) ? records[id] : undefined;
+}
+
+function isoPurchaseDate(value: string | null | undefined) {
+  if (!value) return null;
+  const dayFirst = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
+  const iso = dayFirst ? [dayFirst[3], dayFirst[2].padStart(2, '0'), dayFirst[1].padStart(2, '0')].join('-') : value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const date = new Date(iso + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
+}
+
+function error(res: Response, status: number, code: string, message: string, details?: unknown) {
+  return res.status(status).json({ error: { code, message, requestId: 'v1-local', ...(details ? { details } : {}) } });
+}
+
+function recalculate(rec: StoredReconciliation, input: ReconciliationInput) {
+  const snapshot = reconcile(input, rec.conversions);
+  for (const finding of snapshot.findings) {
+    for (const field of finding.evidence) {
+      const source = rec.lineEvidence?.[field.role]?.find((entry) => entry.lineNumber === field.lineNumber);
+      if (source) {
+        field.sourcePage = source.sourcePage;
+        field.sourceText = source.sourceText;
+      }
+    }
+  }
+  return snapshot;
+}
+
+function clearAudit(rec: StoredReconciliation) {
+  rec.auditRunId = undefined;
+  rec.investigatedFindings = undefined;
+  rec.blockers = undefined;
+  rec.review = null;
+  rec.status = 'input_review';
+}
+
+async function extractDocuments(rec: StoredReconciliation) {
+  const input = rec.input ?? { poLines: [], doLines: [], invoiceLines: [] };
+  const evidence = rec.lineEvidence ?? {};
+  const task = startTask('document', rec.id, rec.inputVersion);
+  let failed = false;
+  for (const role of ['po', 'do', 'invoice'] as const) {
+    const file = rec.files?.[role];
+    const previous = rec.extraction[role];
+    if (!file || (previous && !previous.error)) continue;
+    try {
+      const result = await extractFromBuffer(file.buffer, role, file.mimetype);
+      const { documentNumber, poReference, documentDate, missingFields, needsManualReview, source } = result;
+      rec.extraction[role] = { documentNumber, poReference, documentDate, missingFields, needsManualReview, source, lineCount: result.lines.length };
+      input[`${role}Lines`] = result.lines;
+      evidence[role] = result.lineEvidence;
+      logTool(task, 'read_document()', { role, source, lineCount: result.lines.length, needsManualReview });
+    } catch {
+      failed = true;
+      const message = 'Document processing failed. Check the file and local OCR configuration.';
+      rec.extraction[role] = { documentNumber: null, poReference: null, documentDate: null, missingFields: ['lineItems'], needsManualReview: true, source: 'manual_review', lineCount: 0, error: message };
+      logTool(task, 'read_document()', { role, message }, 'failed');
+    }
+  }
+  rec.input = input;
+  rec.lineEvidence = evidence;
+  rec.snapshot = recalculate(rec, input);
+  rec.status = failed ? 'failed' : 'input_review';
+  finishTask(task, failed ? 'failed' : 'completed', failed ? 'One or more files need to be retried.' : undefined);
+}
+
+// GET /demo-cases — fixed acceptance dataset for the frontend simulator.
+router.get('/demo-cases', (_req, res) => {
+  res.json({ cases: DEMO_CASES.map(({ id, name, expectation }) => ({ id, name, expectation })) });
+});
+
+// POST /demo-cases/:id/reconcile — run the engine on a fixed sample.
+router.post('/demo-cases/:id/reconcile', (req, res) => {
+  const demo = DEMO_CASES.find((c) => c.id === req.params.id);
+  if (!demo) return error(res, 404, 'NOT_FOUND', `Unknown demo case "${req.params.id}"`);
+  const snapshot = reconcile(demo.input);
+  res.json({
+    caseId: demo.id,
+    expectation: demo.expectation,
+    ruleVersion: RULE_VERSION,
+    snapshot,
+  });
+});
+
+// POST /reconcile — run the engine on caller-provided structured input.
+router.post('/reconcile', (req, res) => {
+  const input = req.body as ReconciliationInput;
+  if (!input?.poLines || !input?.doLines || !input?.invoiceLines) {
+    return error(res, 400, 'VALIDATION_ERROR', 'poLines, doLines and invoiceLines are required');
+  }
+  res.json({ ruleVersion: RULE_VERSION, snapshot: reconcile(input) });
+});
+
+// POST /reconciliations — multipart upload of PO/DO/invoice (Document Agent entry).
+router.post('/reconciliations', upload.fields([
+  { name: 'po', maxCount: 1 },
+  { name: 'do', maxCount: 1 },
+  { name: 'invoice', maxCount: 1 },
+]), async (req, res) => {
+  const files = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+  const provided = Object.entries(files);
+  if (provided.length === 0) {
+    return error(res, 400, 'VALIDATION_ERROR', 'Upload at least one document under fields: po, do, invoice');
+  }
+  for (const [role, [file]] of provided) {
+    const check = validateUpload(role, file);
+    if (!check.ok) return error(res, 400, 'FILE_REJECTED', `${file.originalname}: ${check.reason}`);
+  }
+
+  const id = nextId();
+  const demo = tenantState().mode === 'demo';
+  const branchId = demo ? 'branch-subang' : req.body?.branchId;
+  const supplierId = demo ? 'supplier-a' : req.body?.supplierId;
+  if ([branchId, supplierId].some((value) => typeof value !== 'string' || !value.trim() || value.length > 80)) {
+    return error(res, 400, 'VALIDATION_ERROR', 'Enter the branch and supplier codes');
+  }
+  const rec: StoredReconciliation = {
+    id, branchId: branchId.trim(), supplierId: supplierId.trim(), status: 'extracting', revision: 1, inputVersion: 1, input: null, snapshot: null,
+    ruleVersion: RULE_VERSION, extraction: {}, createdAt: new Date().toISOString(), inputChanges: [],
+    files: Object.fromEntries(provided.map(([role, [file]]) => [
+      role, { buffer: file.buffer, mimetype: file.mimetype, originalname: file.originalname },
+    ])),
+  };
+  tenantState().reconciliations[id] = rec;
+  await extractDocuments(rec);
+  res.status(202).json({ reconciliationId: id, status: rec.status, revision: rec.revision, extraction: rec.extraction, snapshot: rec.snapshot });
+});
+
+router.get('/reconciliations', (_req, res) => {
+  const records = Object.values(tenantState().reconciliations)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 30)
+    .map(({ id, createdAt, status, branchId, supplierId, extraction }) => ({
+      id, createdAt, status, branchId, supplierId, invoiceNumber: extraction.invoice?.documentNumber ?? null,
+    }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ records });
+});
+
+// GET /reconciliations/:id
+router.get('/reconciliations/:id', (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  res.json({
+    id: rec.id,
+    branchId: rec.branchId,
+    supplierId: rec.supplierId,
+    status: rec.status,
+    revision: rec.revision,
+    inputVersion: rec.inputVersion,
+    input: rec.input,
+    snapshot: rec.snapshot,
+    ruleVersion: rec.ruleVersion,
+    extraction: rec.extraction,
+    lineEvidence: rec.lineEvidence,
+    inputChanges: rec.inputChanges,
+    conversions: rec.conversions,
+    review: rec.review,
+    auditRunId: rec.auditRunId,
+    createdAt: rec.createdAt,
+  });
+});
+
+// GET /reconciliations/:id/documents/:role/preview — authorized original file.
+// Files are never served by storage path; role is validated against the record.
+router.get('/reconciliations/:id/documents/:role/preview', (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  const role = req.params.role;
+  if (role !== 'po' && role !== 'do' && role !== 'invoice') return error(res, 404, 'NOT_FOUND', 'Unknown document role');
+  const file = rec.files?.[role];
+  if (!file) return error(res, 404, 'NOT_FOUND', `No ${req.params.role} document on this record`);
+  res.setHeader('Content-Type', file.mimetype);
+  res.setHeader('Content-Disposition', `inline; filename="${req.params.role}.${file.mimetype === 'application/pdf' ? 'pdf' : file.mimetype === 'image/png' ? 'png' : 'jpg'}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(file.buffer);
+});
+
+// PATCH /reconciliations/:id/inputs — correct extraction fields.
+// Original values are never overwritten: every change appends to inputChanges
+// and bumps inputVersion so audit runs reference the exact corrected data.
+router.patch('/reconciliations/:id/inputs', (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (!rec.input) return error(res, 409, 'NO_VALID_INPUT', 'No extracted input to correct');
+  if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
+  const { changedBy, changes, expectedRevision } = req.body as {
+    changedBy?: string;
+    expectedRevision?: number;
+    changes?: Array<{ role: 'po' | 'do' | 'invoice'; lineNumber: number; field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName'; value: string | null; reason?: string }>;
+  };
+  if (typeof changedBy !== 'string' || !changedBy.trim()) return error(res, 400, 'VALIDATION_ERROR', 'changedBy is required');
+  if (expectedRevision !== undefined && expectedRevision !== rec.revision) return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before editing');
+  if (!Array.isArray(changes) || changes.length === 0) {
+    return error(res, 400, 'VALIDATION_ERROR', 'changes array is required');
+  }
+  const allowedFields = new Set(['quantity', 'unitPrice', 'netAmount', 'unit', 'rawName']);
+  const nextInput = structuredClone(rec.input);
+  const history: NonNullable<StoredReconciliation['inputChanges']> = [];
+  const applied: string[] = [];
+  for (const change of changes) {
+    if (!change || !['po', 'do', 'invoice'].includes(change.role) || !allowedFields.has(change.field)) {
+      return error(res, 400, 'VALIDATION_ERROR', 'Invalid document role or field');
+    }
+    const lines = nextInput[`${change.role}Lines` as 'poLines' | 'doLines' | 'invoiceLines'];
+    const line = lines?.find((l) => l.lineNumber === change.lineNumber);
+    if (!line) return error(res, 404, 'NOT_FOUND', `${change.role} line ${change.lineNumber} not found`);
+    if (change.value !== null && (typeof change.value !== 'string' || !change.value.trim())) {
+      return error(res, 400, 'VALIDATION_ERROR', 'Use a non-empty string or null for a field correction');
+    }
+    if (change.field === 'rawName' && change.value === null) {
+      return error(res, 400, 'VALIDATION_ERROR', 'A product name is required');
+    }
+    if (change.value !== null && change.field !== 'unit' && change.field !== 'rawName' && !/^\d+(?:\.\d+)?$/.test(change.value)) {
+      return error(res, 400, 'VALIDATION_ERROR', `${change.field} must be a non-negative decimal`);
+    }
+    const oldValue = (line as unknown as Record<string, string | null>)[change.field] ?? null;
+    (line as unknown as Record<string, string | null>)[change.field] = change.value;
+    history.push({
+      at: new Date().toISOString(),
+      changedBy,
+      role: change.role,
+      lineNumber: change.lineNumber,
+      field: change.field,
+      oldValue,
+      newValue: String(change.value ?? ''),
+      reason: change.reason,
+    });
+    applied.push(`${change.role}#${change.lineNumber}.${change.field}`);
+  }
+  const snapshot = recalculate(rec, nextInput);
+  rec.input = nextInput;
+  rec.inputChanges = [...(rec.inputChanges ?? []), ...history];
+  rec.inputVersion += 1;
+  rec.revision += 1;
+  rec.snapshot = snapshot;
+  clearAudit(rec);
+  res.json({
+    reconciliationId: rec.id,
+    status: rec.status,
+    revision: rec.revision,
+    inputVersion: rec.inputVersion,
+    applied,
+    changes: rec.inputChanges,
+    snapshot: rec.snapshot,
+  });
+});
+
+// POST /reconciliations/:id/conversions — finance confirms a packaging
+// conversion (e.g. 1 CTN = 12 BTL). Confirmed conversions let the engine
+// compare lines that were previously flagged UNIT_MISMATCH.
+router.post('/reconciliations/:id/conversions', (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
+  const { productKey, fromUnit, toUnit, numerator, denominator, confirmedBy, expectedRevision } = req.body as {
+    productKey?: string; fromUnit?: string; toUnit?: string; numerator?: string; denominator?: string; confirmedBy?: string;
+    expectedRevision?: number;
+  };
+  if (expectedRevision !== undefined && expectedRevision !== rec.revision) return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before editing');
+  if (!productKey || !fromUnit || !toUnit || !numerator || !denominator || !confirmedBy ||
+      [productKey, fromUnit, toUnit, numerator, denominator, confirmedBy].some((value) => typeof value !== 'string' || !value.trim())) {
+    return error(res, 400, 'VALIDATION_ERROR', 'productKey, fromUnit, toUnit, numerator, denominator, confirmedBy are required');
+  }
+  if (!/^[1-9]\d{0,14}$/.test(numerator) || !/^[1-9]\d{0,14}$/.test(denominator) || fromUnit.toUpperCase() === toUnit.toUpperCase()) {
+    return error(res, 400, 'VALIDATION_ERROR', 'Use positive whole-number proportions and two different units');
+  }
+  rec.conversions = { ...rec.conversions, [productKey]: { numerator, denominator, fromUnit: fromUnit.toUpperCase(), toUnit: toUnit.toUpperCase(), confirmedBy } };
+  rec.inputVersion += 1;
+  rec.revision += 1;
+  if (rec.input) rec.snapshot = recalculate(rec, rec.input);
+  clearAudit(rec);
+  res.json({ reconciliationId: rec.id, revision: rec.revision, conversions: rec.conversions, snapshot: rec.snapshot });
+});
+
+// POST /reconciliations/:id/reconcile — run audit on current stored input.
+router.post('/reconciliations/:id/reconcile', (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (!rec.input || rec.status === 'extracting' || rec.status === 'failed') {
+    return error(res, 409, 'NO_VALID_INPUT', 'Finish document extraction before running the audit');
+  }
+  if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only; create a new record for corrected invoices');
+  const snapshot = recalculate(rec, rec.input);
+  rec.snapshot = snapshot;
+  rec.auditRunId = randomUUID();
+  const report = investigate(snapshot, rec.input);
+  rec.investigatedFindings = report.findings;
+  rec.blockers = report.blockers;
+  const task = startTask('audit', rec.id, rec.inputVersion);
+  logTool(task, 'run_three_way_matching()', { findings: report.findings.length });
+  for (const finding of report.findings) {
+    for (const step of finding.investigation) {
+      logTool(task, step.tool, { productKey: finding.productKey, inconclusive: step.inconclusive ?? false });
+    }
+  }
+  finishTask(task, 'completed');
+  rec.review = null; // new snapshot invalidates any prior review
+  rec.status = 'finance_review';
+  rec.revision += 1;
+  res.json({
+    reconciliationId: rec.id,
+    status: rec.status,
+    revision: rec.revision,
+    auditRunId: rec.auditRunId,
+    blockers: rec.blockers,
+    snapshot,
+    findings: rec.investigatedFindings,
+  });
+});
+
+// POST /reconciliations/:id/reviews — finance decision bound to the current audit run.
+router.post('/reconciliations/:id/reviews', (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (rec.status !== 'finance_review') return error(res, 409, 'INVALID_STATE', `Cannot review a reconciliation in status "${rec.status}"`);
+  const { auditRunId, decision, reviewedBy, note, findingDecisions, expectedRevision, receiptConfirmed } = req.body as {
+    auditRunId?: string;
+    decision?: 'approve' | 'hold';
+    reviewedBy?: string;
+    note?: string;
+    expectedRevision?: number;
+    receiptConfirmed?: boolean;
+    findingDecisions?: Array<{ productKey: string; type: string; status: string; note?: string }>;
+  };
+  if (!decision || !['approve', 'hold'].includes(decision)) {
+    return error(res, 400, 'VALIDATION_ERROR', 'decision must be "approve" or "hold"');
+  }
+  if (typeof reviewedBy !== 'string' || !reviewedBy.trim()) return error(res, 400, 'VALIDATION_ERROR', 'reviewedBy is required');
+  if (expectedRevision !== undefined && expectedRevision !== rec.revision) return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before approving');
+  // Optimistic concurrency: review must target the current snapshot.
+  if (auditRunId !== rec.auditRunId) {
+    return error(res, 409, 'STALE_AUDIT_RUN', 'Review references an outdated audit run; refresh and resubmit against the current snapshot');
+  }
+  const findings = rec.investigatedFindings ?? [];
+  const decisions = findingDecisions ?? [];
+  if (!Array.isArray(decisions) || decisions.some((fd) =>
+    !fd || !['confirmed', 'needs_information', 'explained', 'hold'].includes(fd.status) ||
+    !findings.some((f) => f.productKey === fd.productKey && f.type === fd.type)
+  ) || new Set(decisions.map((fd) => JSON.stringify([fd.productKey, fd.type]))).size !== decisions.length) {
+    return error(res, 400, 'VALIDATION_ERROR', 'Each decision must identify a unique finding and valid status');
+  }
+
+  if (decision === 'approve') {
+    const hardBlockers = ['UNIT_MISMATCH', 'MISSING_DELIVERY_EVIDENCE', 'CALCULATION_MISMATCH'];
+    const unresolved = findings.filter((f) => hardBlockers.includes(f.type) || !decisions.some((entry) =>
+      entry.productKey === f.productKey && entry.type === f.type && entry.status === 'explained' &&
+      typeof entry.note === 'string' && entry.note.trim().length > 0,
+    ));
+    if (!rec.input || !rec.snapshot?.comparableLineCount || rec.snapshot.unmatchedLines.length > 0 || unresolved.length > 0) {
+      return error(res, 409, 'UNRESOLVED_FINDINGS', 'Complete missing evidence and explain every finding before approval', {
+        unresolved: unresolved.map((f) => `${f.type}:${f.productKey}`),
+      });
+    }
+    const { po, do: delivery, invoice } = rec.extraction;
+    if ([po, delivery, invoice].some((doc) => !doc?.documentNumber || doc.error ||
+        doc.missingFields.some((field) => /^page\d+\.readableText$/.test(field)))) {
+      return error(res, 409, 'DOCUMENT_EVIDENCE_MISSING', 'Verify the identifiers and readable pages on all three documents');
+    }
+    if ([delivery?.poReference, invoice?.poReference].some((reference) => reference && reference !== po?.documentNumber)) {
+      return error(res, 409, 'PO_REFERENCE_MISMATCH', 'A document references a different purchase order');
+    }
+    if (receiptConfirmed !== true) return error(res, 409, 'RECEIPT_UNCONFIRMED', 'Confirm the signed delivery order before approval');
+    const alreadyApproved = Object.values(tenantState().reconciliations).some((record) =>
+      record.id !== rec.id && record.status === 'approved' &&
+      record.supplierId.toLowerCase() === rec.supplierId.toLowerCase() &&
+      record.extraction.invoice?.documentNumber === invoice?.documentNumber,
+    );
+    if (alreadyApproved) return error(res, 409, 'DUPLICATE_INVOICE', 'This supplier invoice has already been approved');
+  }
+
+  rec.review = { decision, reviewedBy, decidedAt: new Date().toISOString(), note, findingDecisions: decisions };
+  rec.status = decision === 'approve' ? 'approved' : 'on_hold';
+  rec.revision += 1;
+
+  // Intelligence Agent trigger: on approval, comparable invoice lines become
+  // price observations and the agent checks them against approved history
+  // (blueprint §7.7). Disputed/decided-as-explained lines are excluded from
+  // formal history unless finance explicitly explained them.
+  let intelligenceResult: unknown = null;
+  const purchaseDate = isoPurchaseDate(rec.extraction.invoice?.documentDate);
+  if (decision === 'approve' && rec.input && purchaseDate) {
+    const { priceHistory } = tenantState();
+    const task = startTask('intelligence', rec.id, rec.inputVersion);
+    try {
+      logTool(task, 'get_verified_price_history()', { approvedObservations: priceHistory.length });
+      const comparisons: Array<{ productKey: string; comparison: unknown; accepted: boolean }> = [];
+      for (const line of rec.input.invoiceLines) {
+        const deciding = (findingDecisions ?? []).find((fd) => fd.productKey === (line.productId ?? line.rawName));
+        // Lines still marked confirmed (disputed) never enter price history.
+        if (deciding?.status === 'confirmed') continue;
+        const obs = observationFromLine(line, {
+          observationId: randomUUID(),
+          sourceLineId: `${rec.id}-L${line.lineNumber}`,
+          branchId: rec.branchId,
+          supplierId: rec.supplierId,
+          purchaseDate,
+          isDemo: tenantState().mode === 'demo',
+        });
+        if (!obs) continue;
+        // Dedupe: same approved invoice line recorded once (contract §3).
+        if (priceHistory.some((o) => o.sourceLineId === obs.sourceLineId)) continue;
+        priceHistory.push(obs);
+        logTool(task, 'compare_prices()', { productKey: obs.productKey, latest: obs.unitPrice });
+        const comparison = comparePrices(obs, priceHistory.filter((o) => o.observationId !== obs.observationId));
+        comparisons.push({ productKey: obs.productKey, comparison, accepted: true });
+      }
+      finishTask(task, 'completed');
+      intelligenceResult = { priceRuleVersion: PRICE_RULE_VERSION, comparisons };
+    } catch (err) {
+      finishTask(task, 'failed', String((err as Error).message ?? err));
+      intelligenceResult = { priceRuleVersion: PRICE_RULE_VERSION, failed: true, error: String((err as Error).message ?? err) };
+    }
+  }
+  if (decision === 'approve' && !purchaseDate) {
+    intelligenceResult = { priceRuleVersion: PRICE_RULE_VERSION, comparisons: [], reason: 'Invoice date could not be verified' };
+  }
+
+  res.json({
+    reconciliationId: rec.id,
+    status: rec.status,
+    revision: rec.revision,
+    review: rec.review,
+    intelligence: intelligenceResult,
+  });
+});
+
+// GET /agents/runs — Agent Activity Centre execution log (blueprint §9.3).
+router.get('/agents/runs', (req, res) => {
+  res.json({ runs: listTasks(req.query.reconciliationId as string | undefined) });
+});
+
+// GET /intelligence/price-history — approved price observations + comparisons.
+router.get('/intelligence/price-history', (_req, res) => {
+  const { priceHistory } = tenantState();
+  const latest = priceHistory.reduce<PriceObservation | null>((acc, o) => {
+    if (!acc || o.purchaseDate > acc.purchaseDate) return o;
+    return acc;
+  }, null);
+  const comparison = latest ? comparePrices(latest, priceHistory.filter((o) => o.observationId !== latest.observationId)) : null;
+  res.json({ priceRuleVersion: PRICE_RULE_VERSION, observations: priceHistory, latestComparison: comparison });
+});
+
+// GET /reconciliations/:id/export — CSV of the audited snapshot + decisions.
+// Export implies a completed audit run; a raw upload is not an audit result.
+router.get('/reconciliations/:id/export', (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (!rec.auditRunId) return error(res, 409, 'NO_SNAPSHOT', 'Nothing to export yet — run the audit first');
+  if (!rec.snapshot) return error(res, 409, 'NO_SNAPSHOT', 'Nothing to export yet — run the audit first');
+  const csv = snapshotToCsv(rec.id, rec.snapshot, rec.investigatedFindings ?? [], rec.review ?? null);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${rec.id}-audit.csv"`);
+  res.send(csv);
+});
+
+// POST /reconciliations/:id/retry — recover a failed record, keeping valid inputs.
+router.post('/reconciliations/:id/retry', async (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (rec.status !== 'failed') return error(res, 409, 'INVALID_STATE', 'Only failed reconciliations can be retried');
+  if (req.body?.expectedRevision !== undefined && req.body.expectedRevision !== rec.revision) {
+    return error(res, 409, 'REVISION_CONFLICT', 'Refresh this record before retrying');
+  }
+  rec.status = 'extracting';
+  rec.revision += 1;
+  await extractDocuments(rec);
+  res.json({ reconciliationId: rec.id, status: rec.status, revision: rec.revision, extraction: rec.extraction, snapshot: rec.snapshot });
+});
+export default router;
