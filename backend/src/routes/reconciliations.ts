@@ -199,7 +199,7 @@ router.post('/reconciliations', upload.fields([
   };
   tenantState().reconciliations[id] = rec;
   await extractDocuments(rec);
-  res.status(202).json({ reconciliationId: id, status: rec.status, revision: rec.revision, extraction: rec.extraction, snapshot: rec.snapshot });
+  res.status(202).json({ reconciliationId: id, status: rec.status, revision: rec.revision, ruleVersion: rec.ruleVersion, extraction: rec.extraction, snapshot: rec.snapshot });
 });
 
 router.get('/reconciliations', (_req, res) => {
@@ -359,6 +359,7 @@ router.post('/reconciliations/:id/reconcile', idempotent, (req, res) => {
   if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only; create a new record for corrected invoices');
   const snapshot = recalculate(rec, rec.input);
   rec.snapshot = snapshot;
+  rec.ruleVersion = RULE_VERSION;
   rec.auditRunId = randomUUID();
   const report = investigate(snapshot, rec.input);
   rec.investigatedFindings = report.findings;
@@ -379,6 +380,7 @@ router.post('/reconciliations/:id/reconcile', idempotent, (req, res) => {
     status: rec.status,
     revision: rec.revision,
     auditRunId: rec.auditRunId,
+    ruleVersion: rec.ruleVersion,
     blockers: rec.blockers,
     snapshot,
     findings: rec.investigatedFindings,
@@ -539,6 +541,6 @@ router.post('/reconciliations/:id/retry', idempotent, async (req, res) => {
   rec.status = 'extracting';
   rec.revision += 1;
   await extractDocuments(rec);
-  res.json({ reconciliationId: rec.id, status: rec.status, revision: rec.revision, extraction: rec.extraction, snapshot: rec.snapshot });
+  res.json({ reconciliationId: rec.id, status: rec.status, revision: rec.revision, ruleVersion: rec.ruleVersion, extraction: rec.extraction, snapshot: rec.snapshot });
 });
 export default router;

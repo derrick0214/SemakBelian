@@ -45,6 +45,7 @@ export interface UploadResponse {
   reconciliationId: string;
   status: string;
   revision: number;
+  ruleVersion: string;
   extraction: Record<string, { documentNumber: string | null; missingFields: string[]; needsManualReview: boolean; lineCount: number }>;
   snapshot: Snapshot | null;
 }
@@ -113,6 +114,7 @@ export interface AuditResponse {
   status: string;
   revision: number;
   auditRunId: string;
+  ruleVersion: string;
   blockers: string[];
   snapshot: Snapshot;
   findings: InvestigatedFinding[];

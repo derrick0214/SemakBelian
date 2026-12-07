@@ -12,9 +12,11 @@ const FINDING_STATUSES = ['confirmed', 'needs_information', 'explained', 'hold']
 
 export function AuditWorkspace({
   reconciliationId,
+  onAudited,
   onResolved,
 }: {
   reconciliationId: string;
+  onAudited?: () => void;
   onResolved?: (status: string) => void;
 }) {
   const [audit, setAudit] = useState<AuditResponse | null>(null);
@@ -35,6 +37,7 @@ export function AuditWorkspace({
       setDecisions({});
       setReceiptConfirmed(false);
       setFinalStatus(null);
+      onAudited?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -138,7 +141,7 @@ export function AuditWorkspace({
             </div>
           )}
 
-          <SnapshotView snapshot={audit.snapshot} />
+          <SnapshotView snapshot={audit.snapshot} ruleVersion={audit.ruleVersion} />
 
           <div style={{ marginTop: '1rem', display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
             <input

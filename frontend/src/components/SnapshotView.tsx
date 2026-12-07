@@ -20,7 +20,7 @@ export function SnapshotView({ snapshot, ruleVersion }: { snapshot: Snapshot; ru
       </div>
 
       <p className="muted">
-        {snapshot.comparableLineCount} comparable line(s) · rule engine v{ruleVersion ?? '?'} ·
+        {snapshot.comparableLineCount} comparable line(s) · {ruleVersion ? `rule engine v${ruleVersion} · ` : ''}
         {' '}{snapshot.unmatchedLines.length} unmatched line(s)
       </p>
 

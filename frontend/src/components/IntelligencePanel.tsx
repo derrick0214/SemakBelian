@@ -6,7 +6,8 @@ import { fetchAgentRuns, fetchPriceHistory, type AgentRun, type PriceHistoryResp
  * Intelligence Agent panel: approved price history + latest comparison,
  * and the shared Agent Activity Centre execution log (blueprint §9.3).
  */
-export function IntelligencePanel() {
+/** refreshKey: change it after an upload, correction, audit or review to reload the panel. */
+export function IntelligencePanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const [price, setPrice] = useState<PriceHistoryResponse | null>(null);
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -15,7 +16,7 @@ export function IntelligencePanel() {
     fetchPriceHistory().then(setPrice).catch((e) => setError((e as Error).message));
     fetchAgentRuns().then(setRuns).catch(() => { /* optional panel */ });
   };
-  useEffect(refresh, []);
+  useEffect(refresh, [refreshKey]);
 
   const fmt = (v: string | null) => (v == null ? '—' : `RM${Number(v).toFixed(2)}`);
 

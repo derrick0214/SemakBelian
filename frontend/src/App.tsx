@@ -81,7 +81,11 @@ function Workspace({ persistent, workspace, onSignOut, sessionError }: {
     status: string;
     extraction: Record<string, { documentNumber: string | null; missingFields: string[]; needsManualReview: boolean; lineCount: number }>;
     snapshot: Snapshot | null;
+    ruleVersion: string;
   } | null>(null);
+  /** Bumped after each upload, correction, audit or review so the activity panel reloads. */
+  const [activityVersion, setActivityVersion] = useState(0);
+  const bumpActivity = useCallback(() => setActivityVersion((v) => v + 1), []);
 
   const [demoCases, setDemoCases] = useState<DemoCase[]>([]);
   const [demoSnapshot, setDemoSnapshot] = useState<{ name: string; snapshot: Snapshot; ruleVersion: string } | null>(null);
@@ -109,7 +113,7 @@ function Workspace({ persistent, workspace, onSignOut, sessionError }: {
     try {
       const data = await fetchReconciliation(id);
       setAuditVersion((v) => v + 1);
-      setUploadResult({ id: data.id, status: data.status, extraction: data.extraction, snapshot: data.snapshot });
+      setUploadResult({ id: data.id, status: data.status, extraction: data.extraction, snapshot: data.snapshot, ruleVersion: data.ruleVersion });
       setSavedError('');
     } catch (error) {
       setSavedError((error as Error).message);
@@ -130,8 +134,9 @@ function Workspace({ persistent, workspace, onSignOut, sessionError }: {
     setUploading(true);
     try {
       const res = await uploadDocuments(files, persistent ? { branchId, supplierId } : undefined);
-      setUploadResult({ id: res.reconciliationId, status: res.status, extraction: res.extraction, snapshot: res.snapshot });
+      setUploadResult({ id: res.reconciliationId, status: res.status, extraction: res.extraction, snapshot: res.snapshot, ruleVersion: res.ruleVersion });
       void refreshSaved();
+      bumpActivity();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -225,12 +230,12 @@ function Workspace({ persistent, workspace, onSignOut, sessionError }: {
                   ))}
                 </tbody>
               </table>
-              {uploadResult.snapshot && <SnapshotView snapshot={uploadResult.snapshot} />}
+              {uploadResult.snapshot && <SnapshotView snapshot={uploadResult.snapshot} ruleVersion={uploadResult.ruleVersion} />}
               {uploadResult.status === 'approved' ? (
                 <a className="button-link" href={exportCsvUrl(uploadResult.id)}>Download CSV report</a>
               ) : <>
-                <InputReviewWorkspace key={uploadResult.id} reconciliationId={uploadResult.id} onInputChanged={() => setAuditVersion((v) => v + 1)} />
-                <AuditWorkspace key={uploadResult.id + ':' + auditVersion} reconciliationId={uploadResult.id} onResolved={() => void refreshSaved()} />
+                <InputReviewWorkspace key={uploadResult.id} reconciliationId={uploadResult.id} onInputChanged={() => { setAuditVersion((v) => v + 1); bumpActivity(); }} />
+                <AuditWorkspace key={uploadResult.id + ':' + auditVersion} reconciliationId={uploadResult.id} onAudited={bumpActivity} onResolved={() => { void refreshSaved(); bumpActivity(); }} />
               </>}
             </div>
           )}
@@ -261,7 +266,7 @@ function Workspace({ persistent, workspace, onSignOut, sessionError }: {
           </section>
         )}
 
-        <IntelligencePanel />
+        <IntelligencePanel refreshKey={activityVersion} />
 
         <section className="card">
           <h2>How the three agents work</h2>
