@@ -13,6 +13,9 @@ export async function postgresRepository(url: string | undefined, directory: str
   let close: () => Promise<void>;
   if (url) {
     const pool = new Pool({ connectionString: url });
+    // An idle connection dropped by the server (restart, failover, idle timeout) must not stop the process.
+    // The pool discards that client and the next query opens a new connection.
+    pool.on('error', (error) => console.error('PostgreSQL idle connection error:', error.message));
     database = pool;
     close = () => pool.end();
   } else if (directory) {
