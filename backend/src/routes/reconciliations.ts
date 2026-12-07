@@ -13,6 +13,8 @@ import type { DocumentRole } from '../../../shared/types/reconciliation.js';
 import { observationFromLine, comparePrices, PRICE_RULE_VERSION, type PriceObservation } from '../agents/intelligence.price.js';
 import { startTask, logTool, finishTask, listTasks } from '../services/agent-task-log.service.js';
 import { idempotent } from '../services/idempotency.service.js';
+import { chatJson, ilmuConfig, IlmuError } from '../services/ilmu.service.js';
+import { suggestPairings } from '../agents/document.pairing.js';
 
 /**
  * Reconciliation API (implementation-contract.md §5).
@@ -264,13 +266,14 @@ router.patch('/reconciliations/:id/inputs', idempotent, (req, res) => {
   const { changedBy, changes } = req.body as {
     changedBy?: string;
     expectedRevision?: number;
-    changes?: Array<{ role: 'po' | 'do' | 'invoice'; lineNumber: number; field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName'; value: string | null; reason?: string }>;
+    changes?: Array<{ role: 'po' | 'do' | 'invoice'; lineNumber: number; field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName' | 'productId'; value: string | null; reason?: string }>;
   };
   if (typeof changedBy !== 'string' || !changedBy.trim()) return error(res, 400, 'VALIDATION_ERROR', 'changedBy is required');
   if (!Array.isArray(changes) || changes.length === 0) {
     return error(res, 400, 'VALIDATION_ERROR', 'changes array is required');
   }
-  const allowedFields = new Set(['quantity', 'unitPrice', 'netAmount', 'unit', 'rawName']);
+  // productId sets the product a line is matched as, e.g. after finance confirms a pairing suggestion.
+  const allowedFields = new Set(['quantity', 'unitPrice', 'netAmount', 'unit', 'rawName', 'productId']);
   const nextInput = structuredClone(rec.input);
   const history: NonNullable<StoredReconciliation['inputChanges']> = [];
   const applied: string[] = [];
@@ -287,7 +290,10 @@ router.patch('/reconciliations/:id/inputs', idempotent, (req, res) => {
     if (change.field === 'rawName' && change.value === null) {
       return error(res, 400, 'VALIDATION_ERROR', 'A product name is required');
     }
-    if (change.value !== null && change.field !== 'unit' && change.field !== 'rawName' && !/^\d+(?:\.\d+)?$/.test(change.value)) {
+    if (change.value !== null && change.value.length > 200) {
+      return error(res, 400, 'VALIDATION_ERROR', 'Use at most 200 characters for a field correction');
+    }
+    if (change.value !== null && !['unit', 'rawName', 'productId'].includes(change.field) && !/^\d+(?:\.\d+)?$/.test(change.value)) {
       return error(res, 400, 'VALIDATION_ERROR', `${change.field} must be a non-negative decimal`);
     }
     const oldValue = (line as unknown as Record<string, string | null>)[change.field] ?? null;
@@ -346,6 +352,39 @@ router.post('/reconciliations/:id/conversions', idempotent, (req, res) => {
   if (rec.input) rec.snapshot = recalculate(rec, rec.input);
   clearAudit(rec);
   res.json({ reconciliationId: rec.id, revision: rec.revision, conversions: rec.conversions, snapshot: rec.snapshot });
+});
+
+// POST /reconciliations/:id/pairing-suggestions — Document Agent asks ILMU which PO line each
+// unmatched DO or invoice line is. Read-only for the record: finance applies a suggestion with
+// PATCH /inputs (field productId). Only line names, quantities and units are sent, never prices.
+router.post('/reconciliations/:id/pairing-suggestions', async (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  if (!rec.input || rec.status === 'extracting' || rec.status === 'failed') {
+    return error(res, 409, 'NO_VALID_INPUT', 'Finish document extraction before asking for pairings');
+  }
+  if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
+  const config = ilmuConfig();
+  if (!config) return error(res, 503, 'AI_NOT_CONFIGURED', 'AI pairing is not set up on this server (ILMU_API_KEY)');
+  const task = startTask('document', rec.id, rec.inputVersion);
+  try {
+    let model = config.model;
+    const result = await suggestPairings(rec.input, async (system, user) => {
+      const reply = await chatJson(config, system, user);
+      model = reply.model;
+      return reply.data;
+    });
+    logTool(task, 'suggest_product_pairings()', { model, unmatchedLines: result.candidates, suggestions: result.suggestions.length });
+    finishTask(task, 'completed');
+    res.json({ reconciliationId: rec.id, revision: rec.revision, model, unmatchedLines: result.candidates, suggestions: result.suggestions });
+  } catch (err) {
+    const message = err instanceof IlmuError ? err.message : 'AI pairing failed';
+    logTool(task, 'suggest_product_pairings()', { model: config.model, message }, 'failed');
+    finishTask(task, 'failed', message);
+    // Error responses are not saved, so the failed task stays out of the stored log; the server log keeps it.
+    console.warn(`[ilmu] pairing failed for ${rec.id}: ${message}`);
+    return error(res, 503, 'AI_UNAVAILABLE', message);
+  }
 });
 
 // POST /reconciliations/:id/reconcile — run audit on current stored input.

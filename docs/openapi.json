@@ -3,7 +3,7 @@
   "info": {
     "title": "SemakBelian API",
     "version": "1.0.0",
-    "description": "The API the SemakBelian server implements today. `npm run verify:contract` checks real responses against this file. The earlier target design is kept in docs/openapi-target.json.\n\n## Sign-in\nDemo mode (no database configured) needs no sign-in. Workspace mode needs a workspace token as `Authorization: Bearer <token>`, or the `semak_workspace` cookie from `POST /session`. A record from another workspace answers 404, never 403.\n\n## Writes, revisions and retries\nEvery record write except upload and audit requires `expectedRevision`, the `revision` you last read. If the record changed, the server answers `409 REVISION_CONFLICT` with `details.currentRevision` and `details.currentStatus`; reload with GET and retry. Two writes to the same workspace at the same moment can also produce `409 STATE_CONFLICT`; retry it.\n\nWrite endpoints accept an optional `Idempotency-Key` header. Retrying with the same key and the same request returns the first successful response again, with `Idempotent-Replayed: true`, and changes nothing. The same key with a different request returns `409 IDEMPOTENCY_KEY_REUSED`. Keys are kept per workspace and endpoint; the last 500 are kept. Errors are not stored, so a failed request can be retried with the same key.\n\n## Errors\nEvery error body is `{ \"error\": { \"code\", \"message\", \"requestId\", \"details?\" } }`. Every /api/v1 response carries `X-Request-Id`.\n\n| HTTP | code | Meaning |\n|---|---|---|\n| 400 | VALIDATION_ERROR | A field is missing or invalid. |\n| 400 | FILE_REJECTED | The file is not a real PDF, JPEG or PNG. |\n| 401 | UNAUTHENTICATED | Missing or invalid workspace token. |\n| 404 | NOT_FOUND | Unknown record, line, document or endpoint, or a record in another workspace. |\n| 409 | REVISION_CONFLICT | The record changed since you read it. |\n| 409 | STATE_CONFLICT | Another write to the workspace finished first. Retry. |\n| 409 | IDEMPOTENCY_KEY_REUSED | The key was used for a different request. |\n| 409 | INVALID_STATE | The record is not in a status that allows this action. |\n| 409 | READ_ONLY | Approved records cannot change. |\n| 409 | NO_VALID_INPUT | Extraction has not produced input yet, or failed. |\n| 409 | NO_SNAPSHOT | Run the audit before exporting. |\n| 409 | STALE_AUDIT_RUN | The review names an older audit run. |\n| 409 | UNRESOLVED_FINDINGS | Approval needs every finding explained with a note, comparable lines and no unmatched lines. |\n| 409 | DOCUMENT_EVIDENCE_MISSING | A document number or readable page is missing. |\n| 409 | PO_REFERENCE_MISMATCH | The DO or invoice cites another PO. |\n| 409 | RECEIPT_UNCONFIRMED | Approval needs receiptConfirmed: true. |\n| 409 | DUPLICATE_INVOICE | This supplier invoice number is already approved in the workspace. |\n| 413 | FILE_TOO_LARGE | A file is over 10 MB. |\n| 500 | INTERNAL_ERROR | Unexpected server error. Report the requestId. |\n\n## Typical flow\n1. `POST /reconciliations` with po, do, invoice \u2192 `reconciliationId`, `revision`.\n2. Optional: `PATCH /reconciliations/{id}/inputs` and `POST /reconciliations/{id}/conversions`, each with the latest `expectedRevision`.\n3. `POST /reconciliations/{id}/reconcile` \u2192 `auditRunId`, `revision`, findings.\n4. `POST /reconciliations/{id}/reviews` with that `auditRunId` and `revision` as `expectedRevision`.\n5. `GET /reconciliations/{id}/export` for the CSV."
+    "description": "The API the SemakBelian server implements today. `npm run verify:contract` checks real responses against this file. The earlier target design is kept in docs/openapi-target.json.\n\n## Sign-in\nDemo mode (no database configured) needs no sign-in. Workspace mode needs a workspace token as `Authorization: Bearer <token>`, or the `semak_workspace` cookie from `POST /session`. A record from another workspace answers 404, never 403.\n\n## Writes, revisions and retries\nEvery record write except upload and audit requires `expectedRevision`, the `revision` you last read. If the record changed, the server answers `409 REVISION_CONFLICT` with `details.currentRevision` and `details.currentStatus`; reload with GET and retry. Two writes to the same workspace at the same moment can also produce `409 STATE_CONFLICT`; retry it.\n\nWrite endpoints accept an optional `Idempotency-Key` header. Retrying with the same key and the same request returns the first successful response again, with `Idempotent-Replayed: true`, and changes nothing. The same key with a different request returns `409 IDEMPOTENCY_KEY_REUSED`. Keys are kept per workspace and endpoint; the last 500 are kept. Errors are not stored, so a failed request can be retried with the same key.\n\n## Errors\nEvery error body is `{ \"error\": { \"code\", \"message\", \"requestId\", \"details?\" } }`. Every /api/v1 response carries `X-Request-Id`.\n\n| HTTP | code | Meaning |\n|---|---|---|\n| 400 | VALIDATION_ERROR | A field is missing or invalid. |\n| 400 | FILE_REJECTED | The file is not a real PDF, JPEG or PNG. |\n| 401 | UNAUTHENTICATED | Missing or invalid workspace token. |\n| 404 | NOT_FOUND | Unknown record, line, document or endpoint, or a record in another workspace. |\n| 409 | REVISION_CONFLICT | The record changed since you read it. |\n| 409 | STATE_CONFLICT | Another write to the workspace finished first. Retry. |\n| 409 | IDEMPOTENCY_KEY_REUSED | The key was used for a different request. |\n| 409 | INVALID_STATE | The record is not in a status that allows this action. |\n| 409 | READ_ONLY | Approved records cannot change. |\n| 409 | NO_VALID_INPUT | Extraction has not produced input yet, or failed. |\n| 409 | NO_SNAPSHOT | Run the audit before exporting. |\n| 409 | STALE_AUDIT_RUN | The review names an older audit run. |\n| 409 | UNRESOLVED_FINDINGS | Approval needs every finding explained with a note, comparable lines and no unmatched lines. |\n| 409 | DOCUMENT_EVIDENCE_MISSING | A document number or readable page is missing. |\n| 409 | PO_REFERENCE_MISMATCH | The DO or invoice cites another PO. |\n| 409 | RECEIPT_UNCONFIRMED | Approval needs receiptConfirmed: true. |\n| 409 | DUPLICATE_INVOICE | This supplier invoice number is already approved in the workspace. |\n| 413 | FILE_TOO_LARGE | A file is over 10 MB. |\n| 503 | AI_NOT_CONFIGURED | No ILMU API key on the server. AI features are off; everything else works. |\n| 503 | AI_UNAVAILABLE | ILMU did not give a usable answer. Retry later or pair by hand. |\n| 500 | INTERNAL_ERROR | Unexpected server error. Report the requestId. |\n\n## Typical flow\n1. `POST /reconciliations` with po, do, invoice \u2192 `reconciliationId`, `revision`.\n2. Optional: `POST /reconciliations/{id}/pairing-suggestions` for AI pairing of differently named products, then `PATCH /reconciliations/{id}/inputs` and `POST /reconciliations/{id}/conversions`, each with the latest `expectedRevision`.\n3. `POST /reconciliations/{id}/reconcile` \u2192 `auditRunId`, `revision`, findings.\n4. `POST /reconciliations/{id}/reviews` with that `auditRunId` and `revision` as `expectedRevision`.\n5. `GET /reconciliations/{id}/export` for the CSV."
   },
   "servers": [
     {
@@ -566,13 +566,16 @@
                             "unitPrice",
                             "netAmount",
                             "unit",
-                            "rawName"
-                          ]
+                            "rawName",
+                            "productId"
+                          ],
+                          "description": "productId sets the product the line is matched as; use it to confirm a pairing suggestion. It keeps rawName, the name on the document."
                         },
                         "value": {
                           "anyOf": [
                             {
                               "type": "string",
+                              "maxLength": 200,
                               "description": "Non-negative decimal for quantity, unitPrice and netAmount."
                             },
                             {
@@ -803,6 +806,87 @@
           },
           "409": {
             "description": "Stale revision or record approved. Codes: `REVISION_CONFLICT`, `READ_ONLY`, `IDEMPOTENCY_KEY_REUSED`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reconciliations/{id}/pairing-suggestions": {
+      "post": {
+        "operationId": "suggestPairings",
+        "summary": "Document Agent asks ILMU which PO line each unmatched DO or invoice line is",
+        "description": "Sends only line names, quantities and units of unmatched lines to the ILMU API (never prices), with X-ILMU-No-Capture so ILMU does not store the content. The record does not change; finance applies a suggestion with PATCH /inputs. Suggestions that name lines not in the request are dropped.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suggestions. Empty when every line already matches (the model is not called).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "reconciliationId",
+                    "revision",
+                    "model",
+                    "unmatchedLines",
+                    "suggestions"
+                  ],
+                  "properties": {
+                    "reconciliationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "description": "Send as expectedRevision when applying."
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "unmatchedLines": {
+                      "type": "integer",
+                      "description": "DO and invoice lines the engine could not match."
+                    },
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PairingSuggestion"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Extraction not finished or failed, record approved, or a concurrent write. Codes: `NO_VALID_INPUT`, `READ_ONLY`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI is not set up on this server, or ILMU could not answer (timeout, rate limit, used-up quota or balance, invalid reply). The rest of the workflow still works. Codes: `AI_NOT_CONFIGURED`, `AI_UNAVAILABLE`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2603,6 +2687,77 @@
                 "type": "null"
               }
             ]
+          },
+          "features": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "aiPairing"
+            ],
+            "description": "aiPairing is true when the server has an ILMU API key, so the AI pairing button can be shown.",
+            "properties": {
+              "aiPairing": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "PairingSuggestion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "lineNumber",
+          "rawName",
+          "poLineNumber",
+          "poRawName",
+          "productKey",
+          "confidence",
+          "reason",
+          "unitDiffers"
+        ],
+        "description": "A suggestion only. Apply it with PATCH /reconciliations/{id}/inputs: field productId, value productKey, on the given role and lineNumber.",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "do",
+              "invoice"
+            ]
+          },
+          "lineNumber": {
+            "type": "integer"
+          },
+          "rawName": {
+            "type": "string",
+            "description": "The name on the supplier document."
+          },
+          "poLineNumber": {
+            "type": "integer"
+          },
+          "poRawName": {
+            "type": "string"
+          },
+          "productKey": {
+            "type": "string",
+            "description": "The PO line key to set as productId."
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "unitDiffers": {
+            "type": "boolean",
+            "description": "The units differ, so a packaging conversion may also be needed."
           }
         }
       }

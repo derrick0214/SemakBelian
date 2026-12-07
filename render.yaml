@@ -14,3 +14,8 @@ services:
         sync: false
       - key: OCR_ENABLED
         value: "1"
+      # ILMU API key for AI product pairing. Leave empty to run without AI.
+      - key: ILMU_API_KEY
+        sync: false
+      - key: ILMU_MODEL
+        value: ilmu-mini-v3.3

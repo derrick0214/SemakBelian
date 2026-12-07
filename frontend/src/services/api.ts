@@ -231,7 +231,7 @@ export function previewUrl(id: string, role: string): string {
 export interface CorrectionChange {
   role: 'po' | 'do' | 'invoice';
   lineNumber: number;
-  field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName';
+  field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName' | 'productId';
   value: string | null;
   reason?: string;
 }
@@ -245,6 +245,23 @@ export async function patchInputs(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }));
+}
+
+export interface PairingSuggestion {
+  role: 'do' | 'invoice';
+  lineNumber: number;
+  rawName: string;
+  poLineNumber: number;
+  poRawName: string;
+  productKey: string;
+  confidence: 'high' | 'medium' | 'low';
+  reason: string;
+  unitDiffers: boolean;
+}
+
+/** Document Agent asks ILMU which PO line each unmatched line is. Changes nothing until applied. */
+export async function suggestPairings(id: string): Promise<{ revision: number; model: string; unmatchedLines: number; suggestions: PairingSuggestion[] }> {
+  return handle(await fetch(`${BASE}/reconciliations/${id}/pairing-suggestions`, { method: 'POST' }));
 }
 
 export async function confirmConversion(

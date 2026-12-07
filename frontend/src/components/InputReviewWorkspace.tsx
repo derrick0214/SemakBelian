@@ -4,6 +4,8 @@ import {
   patchInputs,
   confirmConversion,
   previewUrl,
+  suggestPairings,
+  type PairingSuggestion,
   type ReconciliationDetail,
   type DocumentLine,
   type CorrectionChange,
@@ -20,7 +22,7 @@ type Role = 'po' | 'do' | 'invoice';
 const ROLES: Role[] = ['po', 'do', 'invoice'];
 const FIELDS = ['quantity', 'unitPrice', 'netAmount', 'unit', 'rawName'] as const;
 
-export function InputReviewWorkspace({ reconciliationId, onInputChanged }: { reconciliationId: string; onInputChanged: () => void }) {
+export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onInputChanged }: { reconciliationId: string; aiPairing?: boolean; onInputChanged: () => void }) {
   const [detail, setDetail] = useState<ReconciliationDetail | null>(null);
   const [activeRole, setActiveRole] = useState<Role>('invoice');
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -28,6 +30,8 @@ export function InputReviewWorkspace({ reconciliationId, onInputChanged }: { rec
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pairing, setPairing] = useState<{ model: string; unmatchedLines: number; suggestions: PairingSuggestion[]; revision: number } | null>(null);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
 
   const load = async () => {
     try {
@@ -74,6 +78,45 @@ export function InputReviewWorkspace({ reconciliationId, onInputChanged }: { rec
       await confirmConversion(reconciliationId, { ...conv, expectedRevision: detail.revision, confirmedBy: 'finance-demo-user' });
       onInputChanged();
       setNotice(`Conversion confirmed: 1 ${conv.fromUnit} = ${conv.numerator}/${conv.denominator} ${conv.toUnit}. Lines re-matched.`);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pairKey = (s: PairingSuggestion) => `${s.role}|${s.lineNumber}`;
+
+  const askPairings = async () => {
+    setBusy(true); setError(null); setNotice(null); setPairing(null);
+    try {
+      const result = await suggestPairings(reconciliationId);
+      setPairing(result);
+      // Pre-select only high-confidence suggestions; finance still has to press Apply.
+      setChosen(new Set(result.suggestions.filter((s) => s.confidence === 'high').map(pairKey)));
+      if (result.suggestions.length === 0) setNotice(result.unmatchedLines ? 'ILMU found no PO line for the unmatched lines. Pair them by hand if needed.' : 'Every line already matches a PO line.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyPairings = async () => {
+    if (!pairing) return;
+    const picked = pairing.suggestions.filter((s) => chosen.has(pairKey(s)));
+    if (picked.length === 0) { setError('Select at least one pairing.'); return; }
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const res = await patchInputs(reconciliationId, {
+        expectedRevision: detail.revision, changedBy: 'finance-demo-user',
+        changes: picked.map((s) => ({ role: s.role, lineNumber: s.lineNumber, field: 'productId' as const, value: s.productKey,
+          reason: `ILMU ${pairing.model} pairing (${s.confidence}) confirmed: ${s.reason}`.slice(0, 200) })),
+      });
+      onInputChanged();
+      setPairing(null);
+      setNotice(`Applied ${picked.length} pairing(s) and re-matched — revision r${res.revision}. Supplier names are kept; the change history records each pairing.`);
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -154,6 +197,40 @@ export function InputReviewWorkspace({ reconciliationId, onInputChanged }: { rec
             ))}
           </ul>
           <button onClick={applyCorrections} disabled={busy}>Save corrections &amp; re-match</button>
+        </div>
+      )}
+
+      {/* AI product pairing (Document Agent → ILMU) */}
+      {aiPairing && detail.status !== 'approved' && (
+        <div style={{ margin: '1rem 0', padding: '0.75rem', background: '#eef7f1', borderRadius: 8 }}>
+          <strong style={{ fontSize: '0.85rem' }}>AI product pairing (ILMU)</strong>
+          <p className="muted" style={{ margin: '0.3rem 0 0.5rem' }}>
+            For lines the supplier names differently from the PO, e.g. "Minyak Masak 5L" for "Cooking Oil 5L". Only names, quantities and units are sent, never prices. Nothing changes until you apply.
+          </p>
+          <button className="secondary" onClick={askPairings} disabled={busy}>{busy && !pairing ? 'Asking ILMU…' : 'Suggest pairings'}</button>
+          {pairing && pairing.suggestions.length > 0 && (
+            <>
+              <table style={{ marginTop: '0.6rem' }}>
+                <thead><tr><th></th><th>Line</th><th>Supplier name</th><th>PO line</th><th>Confidence</th><th>Reason</th></tr></thead>
+                <tbody>
+                  {pairing.suggestions.map((s) => (
+                    <tr key={pairKey(s)}>
+                      <td><input type="checkbox" aria-label={`Apply pairing for ${s.rawName}`} checked={chosen.has(pairKey(s))} onChange={(e) => setChosen((prev) => {
+                        const next = new Set(prev); if (e.target.checked) next.add(pairKey(s)); else next.delete(pairKey(s)); return next;
+                      })} /></td>
+                      <td>{s.role.toUpperCase()} #{s.lineNumber}</td>
+                      <td>{s.rawName}</td>
+                      <td>#{s.poLineNumber} {s.poRawName}{s.unitDiffers && <span className="badge warn" style={{ marginLeft: 6 }}>unit differs</span>}</td>
+                      <td><span className={`badge ${s.confidence === 'high' ? 'ok' : 'warn'}`}>{s.confidence}</span></td>
+                      <td className="muted">{s.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <button onClick={applyPairings} disabled={busy || chosen.size === 0} style={{ marginTop: '0.5rem' }}>Apply selected pairings &amp; re-match</button>
+              <span className="muted" style={{ marginLeft: '0.5rem', fontSize: '0.8rem' }}>Suggested by {pairing.model}. Check each one; amounts are still calculated by the rule engine.</span>
+            </>
+          )}
         </div>
       )}
 

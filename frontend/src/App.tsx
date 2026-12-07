@@ -18,7 +18,7 @@ import { InputReviewWorkspace } from './components/InputReviewWorkspace';
 type Files = { po?: File; do?: File; invoice?: File };
 
 export default function App() {
-  const [session, setSession] = useState<{ authRequired: boolean; workspace: string | null } | null>(null);
+  const [session, setSession] = useState<{ authRequired: boolean; workspace: string | null; features?: { aiPairing: boolean } } | null>(null);
   const [token, setToken] = useState('');
   const [sessionError, setSessionError] = useState('');
   const [working, setWorking] = useState(false);
@@ -58,7 +58,7 @@ export default function App() {
       </form>
     </main>
   );
-  return <Workspace key={session.workspace ?? 'demo'} persistent={session.authRequired} workspace={session.workspace} onSignOut={async () => {
+  return <Workspace key={session.workspace ?? 'demo'} persistent={session.authRequired} workspace={session.workspace} aiPairing={Boolean(session.features?.aiPairing)} onSignOut={async () => {
     try {
       const res = await fetch('/api/v1/session', { method: 'DELETE' });
       if (!res.ok) throw new Error('Could not sign out');
@@ -67,8 +67,8 @@ export default function App() {
   }} sessionError={sessionError} />;
 }
 
-function Workspace({ persistent, workspace, onSignOut, sessionError }: {
-  persistent: boolean; workspace: string | null; onSignOut: () => Promise<void>; sessionError: string;
+function Workspace({ persistent, workspace, aiPairing, onSignOut, sessionError }: {
+  persistent: boolean; workspace: string | null; aiPairing: boolean; onSignOut: () => Promise<void>; sessionError: string;
 }) {
   const [files, setFiles] = useState<Files>({});
   const [branchId, setBranchId] = useState('');
@@ -108,6 +108,15 @@ function Workspace({ persistent, workspace, onSignOut, sessionError }: {
     fetchDemoCases().then(setDemoCases).catch(() => { /* backend offline; demo list hidden */ });
   }, []);
   useEffect(() => { void refreshSaved(); }, [refreshSaved]);
+
+  /** Reloads the upload summary after a correction, so it shows the re-matched snapshot. */
+  const refreshUpload = async (id: string) => {
+    try {
+      const data = await fetchReconciliation(id);
+      setUploadResult((current) => current && current.id === id
+        ? { ...current, status: data.status, snapshot: data.snapshot, ruleVersion: data.ruleVersion } : current);
+    } catch { /* the input review panel shows its own error */ }
+  };
 
   const openSaved = async (id: string) => {
     try {
@@ -234,7 +243,7 @@ function Workspace({ persistent, workspace, onSignOut, sessionError }: {
               {uploadResult.status === 'approved' ? (
                 <a className="button-link" href={exportCsvUrl(uploadResult.id)}>Download CSV report</a>
               ) : <>
-                <InputReviewWorkspace key={uploadResult.id} reconciliationId={uploadResult.id} onInputChanged={() => { setAuditVersion((v) => v + 1); bumpActivity(); }} />
+                <InputReviewWorkspace key={uploadResult.id} reconciliationId={uploadResult.id} aiPairing={aiPairing} onInputChanged={() => { setAuditVersion((v) => v + 1); bumpActivity(); void refreshUpload(uploadResult.id); }} />
                 <AuditWorkspace key={uploadResult.id + ':' + auditVersion} reconciliationId={uploadResult.id} onAudited={bumpActivity} onResolved={() => { void refreshSaved(); bumpActivity(); }} />
               </>}
             </div>

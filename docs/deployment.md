@@ -24,10 +24,22 @@ node -e "const r=()=>require('crypto').randomBytes(24).toString('hex');console.l
 
 输出整段就是 `SEMAK_TENANTS` 的值。令牌只放在部署平台的环境变量里，不要提交到仓库或贴进聊天。把各自的令牌分别发给负责 A、B 两家的组员。
 
+## 2b. ILMU API key（可选）
+
+AI 商品配对需要 ILMU API key。在 [ILMU Console](https://console.ilmu.ai/dashboard/keys) 为测试环境单独创建一个 key（例如 `semakbelian-render`），只填在 Render 的 `ILMU_API_KEY` 环境变量里。不填时 AI 按钮不显示，其他流程照常。
+
+`ILMU_MODEL` 默认 `ilmu-mini-v3.3`（按量付费可用）。账号是 Claw 套餐才能改用 `nemo-super`。按量付费余额用完时，AI 配对返回 `503 AI_UNAVAILABLE`，核对和审批不受影响。
+
+部署前可在本地先验证 key：
+
+```sh
+ILMU_API_KEY=sk-... npm run verify:ilmu
+```
+
 ## 3. 部署到 Render
 
 1. Render 控制台 → New → Blueprint，选这个仓库的 `main` 分支。`render.yaml` 已声明 Docker 构建和健康检查。
-2. 按提示填 `DATABASE_URL` 和 `SEMAK_TENANTS`。
+2. 按提示填 `DATABASE_URL`、`SEMAK_TENANTS`，需要 AI 时再填 `ILMU_API_KEY`。
 3. 等健康检查 `/api/v1/health` 变绿。
 
 部署后打开 URL 应该看到登录页。如果直接进了工作台，说明没读到 `DATABASE_URL`，正在内存演示模式运行，重启后数据会丢。

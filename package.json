@@ -16,6 +16,7 @@
     "verify:contract": "node backend/demo-data/verify-contract.mjs",
     "verify:persistence": "node backend/demo-data/verify-persistence.mjs",
     "verify:release": "node backend/demo-data/verify-release.mjs",
-    "verify:postgres": "node backend/demo-data/verify-postgres.mjs"
+    "verify:postgres": "node backend/demo-data/verify-postgres.mjs",
+    "verify:ilmu": "node backend/demo-data/verify-ilmu.mjs"
   }
 }

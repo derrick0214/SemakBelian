@@ -17,9 +17,10 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 
 | 命令 | 覆盖内容 |
 |---|---|
-| `npm test` | 29 项后端单元测试 |
-| `npm run verify` | 接口契约（19 个接口、并发、幂等、错单号拦截）、本地 PGlite 持久化、release 冒烟 |
+| `npm test` | 40 项后端单元测试 |
+| `npm run verify` | 接口契约（20 个接口、并发、幂等、错单号拦截、模拟 ILMU 的 AI 配对）、本地 PGlite 持久化、release 冒烟 |
 | `npm run verify:postgres` | 对 `DATABASE_URL` 指向的 PostgreSQL 跑两家企业的完整流程和重启恢复 |
+| `npm run verify:ilmu` | 用真实 `ILMU_API_KEY` 跑马来文发票的 AI 配对，确认恢复 RM180（每次远低于 RM0.01） |
 | `node backend/demo-data/verify-deployment.mjs` | 对部署后的 URL 跑两家企业验收，重启后加 `--after-restart` |
 
 ## P0 · 三单核对可运行版本
@@ -44,7 +45,10 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [x] 实测核对结果的异常能引用原始 PDF 页码。
 - [ ] 用编译后的工作台复测手动修正、修改历史和重新核对。
   - API 层已由 `docagent-e2e.ts` 覆盖（10/10）：修正数量和金额、保留修改历史、确认箱件换算后重新核对。界面上的修正操作还没有用浏览器实测。
+- [x] 接入 ILMU API（YTL AI Labs）做商品配对建议。Document Agent 把未匹配的 DO、发票行（只发商品名、数量、单位，不发价格，带 `X-ILMU-No-Capture`）交给 `ilmu-mini-v3.3`，返回配对建议；编造或重复的行会被丢弃。财务勾选后以 `productId` 写入并保留供应商原名和修改历史，金额仍由规则引擎计算。没有 key、超时、额度用完时返回 503，其余流程不受影响。
+  - 已用真实 ILMU 验证：马来文发票（Minyak Masak 5L、Beras 10kg、Gula Pasir 1kg）三行全部正确配对，确认后得到 RM180 样例结果；浏览器实测建议、勾选、应用、重新核对通过。
 - [ ] 验证不同供应商的商品编码、中英马商品别名和包装规格。规则引擎已支持财务确认的箱件换算。
+  - 马来文别名已由 ILMU 配对覆盖（虚构单据）。真实供应商单据、中文商品名、供应商 SKU 和包装规格差异仍待验证。
 
 ### 3. Audit Agent · 查差异并留证据
 
@@ -67,7 +71,7 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 ### 5. 上线和真实用户验证
 
 - [x] 通过构建后端到端冒烟测试，覆盖网页入口、PDF 核对、原件预览、搁置、CSV、正常审批和本地价格写入。
-- [x] 通过 29 项后端单元测试。
+- [x] 通过 40 项后端单元测试（含 ILMU 客户端的重试、额度用完不重试、非 JSON 回复，以及配对结果校验）。
 - [x] 对照 OpenAPI 完成请求形状、版本校验和接口返回的一致性验收。`docs/openapi.json` 改为已实现接口的契约（原目标契约保留为 `docs/openapi-target.json`），`npm run verify:contract` 逐一校验 19 个接口的状态码、错误码和返回结构。记录写入必须带 `expectedRevision`，旧版本审批返回 409 `REVISION_CONFLICT` 并给出当前版本和状态。
 - [x] 完成错单号、解析失败、重试、旧版本审批及企业访问隔离的端到端验收。
   - 错单号：DO 或发票引用 PO-1009 而 PO 是 PO-1001 时，提取结果显示该引用，金额相符也不能批准（409 `PO_REFERENCE_MISMATCH`），不写入价格历史，可以搁置（`npm run verify:contract`）。去掉该检查后测试会失败，已确认。

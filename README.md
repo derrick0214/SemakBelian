@@ -33,6 +33,15 @@ To verify a separate PostgreSQL server, run `DATABASE_URL=postgres://user:passwo
 
 A dedicated PostgreSQL instance, per-user roles, and private object storage still need deployment work and validation before using real supplier documents.
 
+## AI with ILMU
+
+The Document Agent can ask the [ILMU API](https://docs.ilmu.ai) (YTL AI Labs, hosted in Malaysia) which PO line a differently named DO or invoice line is, for example "Minyak Masak 5L" for "Cooking Oil 5L". Finance reviews the suggestions and applies them; the rule engine still calculates every amount.
+
+- Set `ILMU_API_KEY` in `backend/.env` (see `.env.example`). Without it the button is hidden and everything else works.
+- `ILMU_MODEL` defaults to `ilmu-mini-v3.3`, which is available on pay-as-you-go. `nemo-super` needs a Claw plan.
+- Only line names, quantities and units are sent, never prices, with `X-ILMU-No-Capture: true` so ILMU keeps no request content.
+- `ILMU_API_KEY=sk-... npm run verify:ilmu` checks the integration with a real key; it costs well under RM0.01. Behind an HTTPS proxy also set `NODE_USE_ENV_PROXY=1`.
+
 ## API contract
 
 `docs/openapi.json` describes the API the server implements, including the error code table and the typical call sequence. Build against it. The earlier target design is kept in `docs/openapi-target.json`.

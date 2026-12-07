@@ -7,6 +7,7 @@ import reconciliationsRouter from './routes/reconciliations.js';
 import { bindTenant, demoRepository } from './services/tenant-state.service.js';
 import { postgresRepository } from './services/postgres-state.service.js';
 import { cookieName, workspaceAccess } from './services/workspace-access.service.js';
+import { ilmuConfig } from './services/ilmu.service.js';
 
 const app = express();
 app.use('/api/v1', (_req, res, next) => {
@@ -29,7 +30,7 @@ const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, secure: pro
 
 app.get('/api/v1/session', (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ authRequired: persistent, workspace: identify(req.get('Authorization'), req.get('Cookie')) });
+  res.json({ authRequired: persistent, workspace: identify(req.get('Authorization'), req.get('Cookie')), features: { aiPairing: Boolean(ilmuConfig()) } });
 });
 app.post('/api/v1/session', (req, res) => {
   const token = req.body?.token;
@@ -39,7 +40,7 @@ app.post('/api/v1/session', (req, res) => {
     return;
   }
   res.set('Cache-Control', 'no-store');
-  res.cookie(cookieName, token, cookieOptions).json({ authRequired: true, workspace });
+  res.cookie(cookieName, token, cookieOptions).json({ authRequired: true, workspace, features: { aiPairing: Boolean(ilmuConfig()) } });
 });
 app.delete('/api/v1/session', (_req, res) => {
   res.clearCookie(cookieName, cookieOptions).status(204).end();

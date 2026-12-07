@@ -12,6 +12,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
+import { createServer } from 'node:http';
+import { malayInvoiceSample } from './synthetic-pdf.mjs';
 
 const backend = fileURLToPath(new URL('../', import.meta.url));
 const spec = JSON.parse(await readFile(new URL('../../docs/openapi.json', import.meta.url), 'utf8'));
@@ -40,13 +42,33 @@ assert.deepEqual(undocumented, [], 'Routes missing from docs/openapi.json');
 assert.deepEqual(missing, [], 'Documented routes the server does not implement');
 console.log(`  ok  ${documented.size} routes implemented and documented`);
 
-// ── 2. Start a workspace-mode server. ──
+// ── 2. A mock ILMU API, then a workspace-mode server that uses it. ──
+let ilmuMode = 'pairs';
+const ilmuRequests = [];
+const ilmu = createServer((req, res) => {
+  let data = '';
+  req.on('data', (chunk) => { data += chunk; });
+  req.on('end', () => {
+    ilmuRequests.push({ headers: req.headers, body: JSON.parse(data) });
+    const reply = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
+    if (ilmuMode === 'quota') return reply(429, { error: { code: 'rate_limit_exceeded' } }, { 'x-ilmu-error-code': 'billing.token_quota_exhausted' });
+    const content = ilmuMode === 'garbage' ? 'Sure, here are the pairs!' : JSON.stringify({ pairs: [
+      { document: 'invoice', line: 1, poLine: 1, confidence: 'high', reason: 'Minyak masak is cooking oil, both 5L' },
+      { document: 'invoice', line: 2, poLine: 2, confidence: 'high', reason: 'Beras is rice, both 10kg' },
+      { document: 'invoice', line: 3, poLine: 3, confidence: 'medium', reason: 'Gula pasir is sugar, both 1kg' },
+      { document: 'invoice', line: 9, poLine: 1, confidence: 'high', reason: 'invented line that must be dropped' },
+    ] });
+    reply(200, { model: 'ilmu-mini-v3.3', choices: [{ message: { content } }], usage: { total_tokens: 1 } });
+  });
+});
+await new Promise((resolve) => ilmu.listen(0, '127.0.0.1', resolve));
 const tenants = [{ id: 'contract-a', token: randomBytes(24).toString('hex') }, { id: 'contract-b', token: randomBytes(24).toString('hex') }];
 const [A, B] = tenants;
 const directory = await mkdtemp(join(tmpdir(), 'semak-contract-'));
 const server = spawn(process.execPath, ['dist/backend/src/index.js'], {
   cwd: backend, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, DATABASE_URL: '', PGLITE_DIR: directory, PORT: '0', HOST: '127.0.0.1', NODE_ENV: 'test', OCR_ENABLED: '0', SEMAK_TENANTS: JSON.stringify(tenants) },
+  env: { ...process.env, DATABASE_URL: '', PGLITE_DIR: directory, PORT: '0', HOST: '127.0.0.1', NODE_ENV: 'test', OCR_ENABLED: '0', SEMAK_TENANTS: JSON.stringify(tenants),
+    ILMU_API_KEY: 'sk-contract-test', ILMU_BASE_URL: `http://127.0.0.1:${ilmu.address().port}/v1`, ILMU_MODEL: 'ilmu-mini-v3.3', ILMU_TIMEOUT_MS: '5000', NODE_USE_ENV_PROXY: '' },
 });
 server.stderr.on('data', (chunk) => process.stderr.write(chunk));
 const base = await new Promise((resolve, reject) => {
@@ -141,7 +163,9 @@ const pass = (text) => console.log('  ok  ' + text);
 try {
   // Session and auth
   assert.equal((await call('GET', '/health', { expect: 200 })).data.ok, true);
-  assert.equal((await call('GET', '/session', { expect: 200 })).data.workspace, null);
+  const session = (await call('GET', '/session', { expect: 200 })).data;
+  assert.equal(session.workspace, null);
+  assert.equal(session.features.aiPairing, true);
   await call('POST', '/session', { body: { token: 'wrong-token-wrong-token-wrong-token' }, expect: 401, code: 'UNAUTHENTICATED' });
   const signedIn = await call('POST', '/session', { body: { token: A.token }, expect: 200 });
   assert.equal(signedIn.data.workspace, A.id);
@@ -287,6 +311,55 @@ try {
   assert.ok((await call('GET', '/intelligence/price-history', { tenant: A, expect: 200 })).data.observations.every((item) => item.sourceLineId.startsWith(clean.reconciliationId)));
   pass('DO or invoice citing PO-1009 against PO-1001: reference shown, approval → 409 PO_REFERENCE_MISMATCH, no price written, hold allowed');
 
+  // AI pairing (Document Agent → mock ILMU): suggestions only, applied by finance with productId.
+  const malay = malayInvoiceSample('INV-2001');
+  const malayForm = new FormData();
+  malayForm.set('branchId', 'branch-one');
+  malayForm.set('supplierId', 'supplier-one');
+  for (const role of ['po', 'do', 'invoice']) malayForm.set(role, new Blob([malay[role]], { type: 'application/pdf' }), role + '.pdf');
+  const unpaired = (await call('POST', '/reconciliations', { tenant: A, form: malayForm, expect: 202 })).data;
+  assert.equal(unpaired.snapshot.netDifference, '1160.00');
+  assert.ok(unpaired.snapshot.findings.every((finding) => finding.type === 'UNAUTHORIZED_ITEM'));
+  const pairPath = '/reconciliations/' + unpaired.reconciliationId;
+  const before = ilmuRequests.length;
+  const suggested = (await call('POST', pairPath + '/pairing-suggestions', { tenant: A, expect: 200 })).data;
+  assert.equal(ilmuRequests.length, before + 1);
+  const sent = ilmuRequests.at(-1);
+  assert.equal(sent.headers['x-ilmu-no-capture'], 'true');
+  assert.equal(sent.headers.authorization, 'Bearer sk-contract-test');
+  assert.deepEqual(sent.body.response_format, { type: 'json_object' });
+  assert.ok(!/RM\d|45\.00|900\.00/.test(JSON.stringify(sent.body.messages)), 'prices must not be sent to the model');
+  assert.equal(suggested.unmatchedLines, 3);
+  assert.deepEqual(suggested.suggestions.map((x) => [x.lineNumber, x.productKey]), [[1, 'Cooking Oil 5L'], [2, 'Rice 10kg'], [3, 'Sugar 1kg']]);
+  assert.equal((await call('GET', pairPath, { tenant: A, expect: 200 })).data.revision, unpaired.revision, 'suggestions must not change the record');
+  const paired = (await call('PATCH', pairPath + '/inputs', { tenant: A, expect: 200, body: { expectedRevision: suggested.revision, changedBy: 'fin',
+    changes: suggested.suggestions.map((x) => ({ role: x.role, lineNumber: x.lineNumber, field: 'productId', value: x.productKey, reason: 'ILMU: ' + x.reason })) } })).data;
+  assert.equal(paired.snapshot.payableAmount, '980.00');
+  assert.equal(paired.snapshot.netDifference, '180.00');
+  assert.equal(paired.snapshot.quantityDifferenceTotal, '90.00');
+  assert.equal(paired.snapshot.priceDifferenceTotal, '90.00');
+  const pairedDetail = (await call('GET', pairPath, { tenant: A, expect: 200 })).data;
+  assert.equal(pairedDetail.input.invoiceLines[0].rawName, 'Minyak Masak 5L', 'the supplier name is kept');
+  assert.equal(pairedDetail.inputChanges.filter((c) => c.field === 'productId').length, 3);
+  const nothingLeft = (await call('POST', pairPath + '/pairing-suggestions', { tenant: A, expect: 200 })).data;
+  assert.equal(ilmuRequests.length, before + 1, 'no model call when every line matches');
+  assert.deepEqual([nothingLeft.unmatchedLines, nothingLeft.suggestions.length], [0, 0]);
+  pass('AI pairing: Malay invoice RM1160 unmatched → 3 suggestions (invented line dropped, no prices sent, no-capture header) → confirmed → RM180');
+
+  const another = (await call('POST', '/reconciliations', { tenant: A, form: (() => { const f = new FormData(); f.set('branchId', 'b'); f.set('supplierId', 's');
+    const docs = malayInvoiceSample('INV-2002'); for (const r of ['po', 'do', 'invoice']) f.set(r, new Blob([docs[r]], { type: 'application/pdf' }), r + '.pdf'); return f; })(), expect: 202 })).data;
+  ilmuMode = 'quota';
+  const quota = await call('POST', '/reconciliations/' + another.reconciliationId + '/pairing-suggestions', { tenant: A, expect: 503, code: 'AI_UNAVAILABLE' });
+  assert.match(quota.data.error.message, /quota/);
+  ilmuMode = 'garbage';
+  await call('POST', '/reconciliations/' + another.reconciliationId + '/pairing-suggestions', { tenant: A, expect: 503, code: 'AI_UNAVAILABLE' });
+  ilmuMode = 'pairs';
+  await call('POST', '/reconciliations/' + another.reconciliationId + '/reconcile', { tenant: A, expect: 200 });
+  await call('POST', cleanPath + '/pairing-suggestions', { tenant: A, expect: 409, code: 'READ_ONLY' });
+  await call('POST', '/reconciliations/' + failed.reconciliationId + '/pairing-suggestions', { tenant: A, expect: 409, code: 'NO_VALID_INPUT' });
+  await call('POST', pairPath + '/pairing-suggestions', { tenant: B, expect: 404, code: 'NOT_FOUND' });
+  pass('AI failures (used-up quota, non-JSON reply) → 503 AI_UNAVAILABLE and the audit still runs; approved, failed and foreign records refused');
+
   // Logs and prices
   assert.ok((await call('GET', '/agents/runs', { tenant: A, expect: 200 })).data.runs.length > 0);
   assert.ok((await call('GET', '/agents/runs?reconciliationId=' + clean.reconciliationId, { tenant: A, expect: 200 })).data.runs.every((run) => run.reconciliationId === clean.reconciliationId));
@@ -300,5 +373,6 @@ try {
   console.log(`Contract verification passed: ${exercised.size} operations called, every response matched docs/openapi.json.`);
 } finally {
   if (server.exitCode === null) { const done = once(server, 'exit'); server.kill(); await done; }
+  ilmu.close();
   await rm(directory, { recursive: true, force: true });
 }
