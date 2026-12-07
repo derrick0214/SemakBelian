@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ErrorBox } from './SnapshotView';
+import { InsightsPanel } from './AiPanels';
 import { fetchAgentRuns, fetchPriceHistory, type AgentRun, type PriceHistoryResponse } from '../services/api';
 
 /**
@@ -7,7 +8,7 @@ import { fetchAgentRuns, fetchPriceHistory, type AgentRun, type PriceHistoryResp
  * and the shared Agent Activity Centre execution log (blueprint §9.3).
  */
 /** refreshKey: change it after an upload, correction, audit or review to reload the panel. */
-export function IntelligencePanel({ refreshKey = 0 }: { refreshKey?: number }) {
+export function IntelligencePanel({ refreshKey = 0, aiInsights = false }: { refreshKey?: number; aiInsights?: boolean }) {
   const [price, setPrice] = useState<PriceHistoryResponse | null>(null);
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +69,8 @@ export function IntelligencePanel({ refreshKey = 0 }: { refreshKey?: number }) {
           </table>
         </>
       )}
+
+      {aiInsights && <InsightsPanel />}
 
       <h2 style={{ marginTop: '1.5rem' }}>Agent Activity Centre</h2>
       {runs.length === 0 && <p className="muted">No agent runs yet.</p>}

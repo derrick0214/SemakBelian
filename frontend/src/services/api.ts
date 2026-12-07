@@ -46,7 +46,7 @@ export interface UploadResponse {
   status: string;
   revision: number;
   ruleVersion: string;
-  extraction: Record<string, { documentNumber: string | null; missingFields: string[]; needsManualReview: boolean; lineCount: number }>;
+  extraction: Record<string, { documentNumber: string | null; missingFields: string[]; needsManualReview: boolean; lineCount: number; source?: string }>;
   snapshot: Snapshot | null;
 }
 
@@ -262,6 +262,52 @@ export interface PairingSuggestion {
 /** Document Agent asks ILMU which PO line each unmatched line is. Changes nothing until applied. */
 export async function suggestPairings(id: string): Promise<{ revision: number; model: string; unmatchedLines: number; suggestions: PairingSuggestion[] }> {
   return handle(await fetch(`${BASE}/reconciliations/${id}/pairing-suggestions`, { method: 'POST' }));
+}
+
+export type AiLanguage = 'en' | 'ms' | 'zh';
+export interface AiFeatures { aiPairing: boolean; aiNarrative: boolean; aiInsights: boolean; aiVision: boolean }
+
+export interface AuditNarrativeResponse {
+  reconciliationId: string;
+  auditRunId: string;
+  language: AiLanguage;
+  model: string | null;
+  narrative: { summary: string; findings: Array<{ type: string; productKey: string; explanation: string }>; supplierMessage: { subject: string; body: string } } | null;
+  reason?: string;
+}
+
+export async function draftAuditNarrative(id: string, language: AiLanguage): Promise<AuditNarrativeResponse> {
+  return handle(await fetch(`${BASE}/reconciliations/${id}/audit-narrative`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ language }),
+  }));
+}
+
+export interface PriceFact {
+  supplierId: string;
+  productKey: string;
+  unit: string;
+  observations: number;
+  branches: string[];
+  firstDate: string;
+  latestDate: string;
+  latestPrice: string;
+  lowestPrice: string;
+  highestPrice: string;
+  comparison: PriceComparison;
+}
+
+export interface InsightsResponse {
+  language: AiLanguage;
+  model: string | null;
+  facts: PriceFact[];
+  insights: { summary: string; items: Array<{ supplierId: string; productKey: string; insight: string; suggestion: string }> } | null;
+  reason?: string;
+}
+
+export async function writePriceInsights(language: AiLanguage): Promise<InsightsResponse> {
+  return handle(await fetch(`${BASE}/intelligence/insights`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ language }),
+  }));
 }
 
 export async function confirmConversion(

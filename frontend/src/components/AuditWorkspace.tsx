@@ -7,15 +7,18 @@ import {
   type InvestigatedFinding,
 } from '../services/api';
 import { SnapshotView, ErrorBox } from './SnapshotView';
+import { AuditNarrativePanel } from './AiPanels';
 
 const FINDING_STATUSES = ['confirmed', 'needs_information', 'explained', 'hold'] as const;
 
 export function AuditWorkspace({
   reconciliationId,
+  aiNarrative = false,
   onAudited,
   onResolved,
 }: {
   reconciliationId: string;
+  aiNarrative?: boolean;
   onAudited?: () => void;
   onResolved?: (status: string) => void;
 }) {
@@ -164,6 +167,7 @@ export function AuditWorkspace({
             <button className="secondary" onClick={() => submit('hold')} disabled={busy}>Hold</button>
             <a className="button-link" href={exportCsvUrl(reconciliationId)}>CSV</a>
           </div>
+          {aiNarrative && audit.findings.length > 0 && <AuditNarrativePanel reconciliationId={reconciliationId} auditRunId={audit.auditRunId} />}
           {audit.findings.length > 0 && (
             <p className="muted" style={{ marginTop: '0.5rem' }}>
               Explain each resolved finding and record the reason in the note. Hold the invoice while evidence is missing.

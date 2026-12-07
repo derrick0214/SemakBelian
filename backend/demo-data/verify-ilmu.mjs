@@ -2,11 +2,15 @@
 //   ILMU_API_KEY=sk-... node backend/demo-data/verify-ilmu.mjs
 // Optional: ILMU_MODEL (default ilmu-mini-v3.3), ILMU_BASE_URL.
 // Behind an HTTPS proxy, also set NODE_USE_ENV_PROXY=1 (Node's fetch ignores HTTPS_PROXY otherwise).
-// It starts a local demo-mode server, uploads the RM180 sample with the invoice in Bahasa Malaysia,
-// asks ILMU for pairings, applies them and checks that the RM180 result comes back.
+// It starts a local demo-mode server and checks each ILMU feature with synthetic documents:
+//   1. pairing: the RM180 sample with the invoice in Bahasa Malaysia is paired and gives RM180 again;
+//   2. audit write-up in Bahasa Malaysia, with no figure the engine did not calculate;
+//   3. purchasing insights from the demo's approved price;
+//   4. vision: the PNG/JPEG scans in ocr-fixtures are read by ilmu-vision-v1.3 and give RM180.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { malayInvoiceSample } from './synthetic-pdf.mjs';
 
@@ -47,6 +51,38 @@ try {
   assert.equal(patched.snapshot.quantityDifferenceTotal, '90.00');
   assert.equal(patched.snapshot.priceDifferenceTotal, '90.00');
   console.log('  ok  after confirming the pairings: difference RM180.00 = RM90.00 quantity + RM90.00 price');
+
+  const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+  assert.equal((await post(`/reconciliations/${upload.reconciliationId}/reconcile`)).status, 200);
+  const narrativeRes = await post(`/reconciliations/${upload.reconciliationId}/audit-narrative`, { language: 'ms' });
+  const narrative = await narrativeRes.json();
+  assert.equal(narrativeRes.status, 200, JSON.stringify(narrative));
+  assert.ok(narrative.narrative.findings.length >= 1);
+  console.log('  ok  audit write-up (Bahasa Malaysia), every figure from the engine:');
+  console.log('        ' + narrative.narrative.summary);
+  console.log('        Subject: ' + narrative.narrative.supplierMessage.subject);
+
+  const insightsRes = await post('/intelligence/insights', { language: 'en' });
+  const insights = await insightsRes.json();
+  assert.equal(insightsRes.status, 200, JSON.stringify(insights));
+  assert.ok(insights.facts.length >= 1 && insights.insights);
+  console.log('  ok  purchasing insights from approved prices: ' + insights.insights.summary);
+
+  const fixtures = new URL('./ocr-fixtures/', import.meta.url);
+  const scans = new FormData();
+  for (const [role, name, type] of [['po', 'PO-1001.png', 'image/png'], ['do', 'DO-1001.png', 'image/png'], ['invoice', 'INV-1001.jpg', 'image/jpeg']]) {
+    scans.set(role, new Blob([await readFile(new URL(name, fixtures))], { type }), name);
+  }
+  const visionStarted = Date.now();
+  const scanned = await (await fetch(base + '/reconciliations', { method: 'POST', body: scans })).json();
+  for (const role of ['po', 'do', 'invoice']) {
+    const e = scanned.extraction[role];
+    console.log(`        ${role.toUpperCase()}: source ${e.source}, number ${e.documentNumber}, ${e.lineCount} line(s)`);
+    assert.equal(e.source, 'ai_vision', 'expected the ILMU vision model to read ' + role);
+    assert.equal(e.lineCount, 3);
+  }
+  assert.equal(scanned.snapshot.netDifference, '180.00');
+  console.log(`  ok  ilmu-vision-v1.3 read 3 scans in ${Date.now() - visionStarted} ms; parsed lines give RM180.00`);
   console.log('ILMU live check passed.');
 } finally {
   if (server.exitCode === null) { const done = once(server, 'exit'); server.kill(); await done; }

@@ -1,15 +1,15 @@
 /**
  * Document reading pipeline. V1 deterministic layer: PDF text extraction via
  * pdf-parse, then line-item parsing for common Malaysian supplier invoice/PO
- * layouts. OCR / vision-model fallback for scanned files is the AI step and
- * is plugged in behind the same interface (extractFromBuffer) later.
+ * layouts. Scanned pages and photos go through imageReader(): the ILMU vision
+ * model when configured, local Tesseract OCR otherwise or as fallback.
  *
  * This module never computes money amounts — extraction only. All financial
  * math stays in reconciliation.engine.ts.
  */
 import type { DocumentLine, DocumentRole } from '../../../shared/types/reconciliation.js';
 import { PDFParse } from 'pdf-parse';
-import { localOcr, type ReadImageText } from './ocr.service.js';
+import { imageReader, type ImageReader } from './vision-ocr.service.js';
 
 export interface ExtractionResult {
   role: DocumentRole;
@@ -22,7 +22,8 @@ export interface ExtractionResult {
   rawText: string;
   needsManualReview: boolean;
   missingFields: string[];
-  source: 'pdf_text' | 'ocr' | 'manual_review';
+  /** ai_vision: transcribed by the ILMU vision model; always flagged for review against the original. */
+  source: 'pdf_text' | 'ocr' | 'ai_vision' | 'manual_review';
 }
 
 export type DocumentReader = (buffer: Buffer, role: DocumentRole) => Promise<ExtractionResult>;
@@ -112,11 +113,17 @@ export async function extractFromBuffer(
   buffer: Buffer,
   role: DocumentRole,
   mime = 'application/pdf',
-  readImageText: ReadImageText | undefined = localOcr(),
+  readImageText: ImageReader | undefined = imageReader(),
 ): Promise<ExtractionResult> {
   let pages: Array<{ num: number; text: string }> = [];
   let source: ExtractionResult['source'] = 'manual_review';
   let unavailablePages: number[] = [];
+  let usedVision = false;
+  const read = async (image: Uint8Array, imageMime: string) => {
+    const { text, engine } = await readImageText!(image, imageMime);
+    if (engine === 'ai_vision') usedVision = true;
+    return text;
+  };
   if (mime === 'application/pdf') {
     const parser = new PDFParse({ data: new Uint8Array(buffer) });
     try {
@@ -129,17 +136,17 @@ export async function extractFromBuffer(
         const images = new Map(screenshots.pages.map((page) => [page.pageNumber, page.data]));
         for (const page of pages) {
           const image = images.get(page.num);
-          if (image) page.text = await readImageText(image);
+          if (image) page.text = await read(image, 'image/png');
         }
-        source = 'ocr';
+        source = usedVision ? 'ai_vision' : 'ocr';
       }
       unavailablePages = pages.filter((page) => !page.text.trim()).map((page) => page.num);
     } finally {
       await parser.destroy();
     }
   } else if (readImageText) {
-    pages = [{ num: 1, text: await readImageText(buffer) }];
-    source = 'ocr';
+    pages = [{ num: 1, text: await read(buffer, mime) }];
+    source = usedVision ? 'ai_vision' : 'ocr';
   }
   const text = pages.map((page) => page.text).join('\n');
   const header = extractHeaderFields(text);
@@ -158,6 +165,8 @@ export async function extractFromBuffer(
   const base = { role, ...header, lines, rawText: text, lineEvidence: evidence, source };
   const missing = [...missingFields(base), ...unavailablePages.map((page) => `page${page}.readableText`)];
   if (source === 'manual_review') missing.push('imageOCR');
+  // An AI transcription can misread a figure; finance checks it against the original file.
+  if (source === 'ai_vision') missing.push('aiTranscriptionReview');
   const result = { ...base, needsManualReview: missing.length > 0, missingFields: missing };
   return result;
 }

@@ -35,12 +35,19 @@ A dedicated PostgreSQL instance, per-user roles, and private object storage stil
 
 ## AI with ILMU
 
-The Document Agent can ask the [ILMU API](https://docs.ilmu.ai) (YTL AI Labs, hosted in Malaysia) which PO line a differently named DO or invoice line is, for example "Minyak Masak 5L" for "Cooking Oil 5L". Finance reviews the suggestions and applies them; the rule engine still calculates every amount.
+The three agents use the [ILMU API](https://docs.ilmu.ai) (YTL AI Labs, hosted in Malaysia). The rule engine still calculates every amount; the model reads, matches and writes, and finance decides.
 
-- Set `ILMU_API_KEY` in `backend/.env` (see `.env.example`). Without it the button is hidden and everything else works.
-- `ILMU_MODEL` defaults to `ilmu-mini-v3.3`, which is available on pay-as-you-go. `nemo-super` needs a Claw plan.
-- Only line names, quantities and units are sent, never prices, with `X-ILMU-No-Capture: true` so ILMU keeps no request content.
-- `ILMU_API_KEY=sk-... npm run verify:ilmu` checks the integration with a real key; it costs well under RM0.01. Behind an HTTPS proxy also set `NODE_USE_ENV_PROXY=1`.
+| Agent | What ILMU does | Guard |
+|---|---|---|
+| Document Agent | Reads scanned pages and photos (`ilmu-vision-v1.3`), then the rule-based parser reads the rows. Falls back to local OCR. | The transcription is flagged for review against the original. |
+| Document Agent | Suggests which PO line a differently named line is ("Minyak Masak 5L" for "Cooking Oil 5L"). | Only names, quantities and units are sent. Suggestions change nothing until finance applies them. |
+| Audit Agent | Drafts an explanation of each finding and a message to the supplier, in English, Bahasa Malaysia or Chinese. | A draft with any amount, decimal or percentage the engine did not calculate is refused. Nothing is saved or sent. |
+| Intelligence Agent | Writes purchasing analysis and negotiation points from approved prices. | Price facts are computed from approved invoices and shown with the text; other figures are refused. |
+
+- Set `ILMU_API_KEY` in `backend/.env` (see `.env.example`). Without it the AI buttons are hidden and everything else works; if ILMU fails, the request answers `503 AI_UNAVAILABLE` and the workflow carries on.
+- `ILMU_MODEL` defaults to `ilmu-mini-v3.3`, available on pay-as-you-go; `nemo-super` needs a Claw plan. `ILMU_VISION_MODEL=off` keeps scans on local OCR.
+- Every request sends `X-ILMU-No-Capture: true`, so ILMU keeps the usage record but not the content.
+- `ILMU_API_KEY=sk-... npm run verify:ilmu` checks all four features with a real key and synthetic documents, for a few sen. Behind an HTTPS proxy also set `NODE_USE_ENV_PROXY=1`.
 
 ## API contract
 

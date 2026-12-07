@@ -13,12 +13,13 @@ import {
 import { SnapshotView, ErrorBox } from './components/SnapshotView';
 import { AuditWorkspace } from './components/AuditWorkspace';
 import { IntelligencePanel } from './components/IntelligencePanel';
+import type { AiFeatures } from './services/api';
 import { InputReviewWorkspace } from './components/InputReviewWorkspace';
 
 type Files = { po?: File; do?: File; invoice?: File };
 
 export default function App() {
-  const [session, setSession] = useState<{ authRequired: boolean; workspace: string | null; features?: { aiPairing: boolean } } | null>(null);
+  const [session, setSession] = useState<{ authRequired: boolean; workspace: string | null; features?: AiFeatures } | null>(null);
   const [token, setToken] = useState('');
   const [sessionError, setSessionError] = useState('');
   const [working, setWorking] = useState(false);
@@ -58,7 +59,7 @@ export default function App() {
       </form>
     </main>
   );
-  return <Workspace key={session.workspace ?? 'demo'} persistent={session.authRequired} workspace={session.workspace} aiPairing={Boolean(session.features?.aiPairing)} onSignOut={async () => {
+  return <Workspace key={session.workspace ?? 'demo'} persistent={session.authRequired} workspace={session.workspace} ai={session.features ?? NO_AI} onSignOut={async () => {
     try {
       const res = await fetch('/api/v1/session', { method: 'DELETE' });
       if (!res.ok) throw new Error('Could not sign out');
@@ -67,8 +68,13 @@ export default function App() {
   }} sessionError={sessionError} />;
 }
 
-function Workspace({ persistent, workspace, aiPairing, onSignOut, sessionError }: {
-  persistent: boolean; workspace: string | null; aiPairing: boolean; onSignOut: () => Promise<void>; sessionError: string;
+const NO_AI: AiFeatures = { aiPairing: false, aiNarrative: false, aiInsights: false, aiVision: false };
+
+/** Readable labels for extraction flags shown in the Missing column. */
+const MISSING_LABELS: Record<string, string> = { aiTranscriptionReview: 'AI transcription: check against original', imageOCR: 'image needs OCR' };
+
+function Workspace({ persistent, workspace, ai, onSignOut, sessionError }: {
+  persistent: boolean; workspace: string | null; ai: AiFeatures; onSignOut: () => Promise<void>; sessionError: string;
 }) {
   const [files, setFiles] = useState<Files>({});
   const [branchId, setBranchId] = useState('');
@@ -79,7 +85,7 @@ function Workspace({ persistent, workspace, aiPairing, onSignOut, sessionError }
   const [uploadResult, setUploadResult] = useState<{
     id: string;
     status: string;
-    extraction: Record<string, { documentNumber: string | null; missingFields: string[]; needsManualReview: boolean; lineCount: number }>;
+    extraction: Record<string, { documentNumber: string | null; missingFields: string[]; needsManualReview: boolean; lineCount: number; source?: string }>;
     snapshot: Snapshot | null;
     ruleVersion: string;
   } | null>(null);
@@ -233,7 +239,8 @@ function Workspace({ persistent, workspace, aiPairing, onSignOut, sessionError }
                       <td>
                         {ex.missingFields.length === 0
                           ? <span className="badge ok">none</span>
-                          : <span className="badge warn">{ex.missingFields.join(', ')}</span>}
+                          : <span className="badge warn">{ex.missingFields.map((field) => MISSING_LABELS[field] ?? field).join(', ')}</span>}
+                        {ex.source === 'ai_vision' && <span className="muted" style={{ marginLeft: 6, fontSize: '0.75rem' }}>read by ILMU vision</span>}
                       </td>
                     </tr>
                   ))}
@@ -243,8 +250,8 @@ function Workspace({ persistent, workspace, aiPairing, onSignOut, sessionError }
               {uploadResult.status === 'approved' ? (
                 <a className="button-link" href={exportCsvUrl(uploadResult.id)}>Download CSV report</a>
               ) : <>
-                <InputReviewWorkspace key={uploadResult.id} reconciliationId={uploadResult.id} aiPairing={aiPairing} onInputChanged={() => { setAuditVersion((v) => v + 1); bumpActivity(); void refreshUpload(uploadResult.id); }} />
-                <AuditWorkspace key={uploadResult.id + ':' + auditVersion} reconciliationId={uploadResult.id} onAudited={bumpActivity} onResolved={() => { void refreshSaved(); bumpActivity(); }} />
+                <InputReviewWorkspace key={uploadResult.id} reconciliationId={uploadResult.id} aiPairing={ai.aiPairing} onInputChanged={() => { setAuditVersion((v) => v + 1); bumpActivity(); void refreshUpload(uploadResult.id); }} />
+                <AuditWorkspace key={uploadResult.id + ':' + auditVersion} reconciliationId={uploadResult.id} aiNarrative={ai.aiNarrative} onAudited={bumpActivity} onResolved={() => { void refreshSaved(); bumpActivity(); }} />
               </>}
             </div>
           )}
@@ -275,7 +282,7 @@ function Workspace({ persistent, workspace, aiPairing, onSignOut, sessionError }
           </section>
         )}
 
-        <IntelligencePanel refreshKey={activityVersion} />
+        <IntelligencePanel refreshKey={activityVersion} aiInsights={ai.aiInsights} />
 
         <section className="card">
           <h2>How the three agents work</h2>

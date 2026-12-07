@@ -45,6 +45,16 @@ console.log(`  ok  ${documented.size} routes implemented and documented`);
 // ── 2. A mock ILMU API, then a workspace-mode server that uses it. ──
 let ilmuMode = 'pairs';
 const ilmuRequests = [];
+const visionQueue = [];
+const narrativeReply = (figure) => JSON.stringify({
+  summary: `The invoice is RM180.00 above the reference amount of RM980.00${figure ? `; expect a credit note of ${figure}` : ''}.`,
+  findings: [
+    { type: 'QUANTITY_OVERBILLING', productKey: 'Cooking Oil 5L', explanation: '2 more cartons were billed than the signed DO shows, RM90.00.' },
+    { type: 'PRICE_MISMATCH', productKey: 'Cooking Oil 5L', explanation: 'RM45.00 per carton was billed against RM40.00 on the PO.' },
+    { type: 'UNAUTHORIZED_ITEM', productKey: 'Invented', explanation: 'Must be dropped.' },
+  ],
+  supplierMessage: { subject: 'Query on INV-1001', body: 'Please review INV-1001 against PO-1001 and DO-1001.' },
+});
 const ilmu = createServer((req, res) => {
   let data = '';
   req.on('data', (chunk) => { data += chunk; });
@@ -52,6 +62,22 @@ const ilmu = createServer((req, res) => {
     ilmuRequests.push({ headers: req.headers, body: JSON.parse(data) });
     const reply = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
     if (ilmuMode === 'quota') return reply(429, { error: { code: 'rate_limit_exceeded' } }, { 'x-ilmu-error-code': 'billing.token_quota_exhausted' });
+    const body = JSON.parse(data);
+    const system = typeof body.messages[0].content === 'string' ? body.messages[0].content : '';
+    if (body.model === 'ilmu-vision-v1.3') {
+      if (ilmuMode === 'vision-down') return reply(503, { error: { code: 'service_unavailable' } }, { 'retry-after': '0' });
+      return reply(200, { model: 'ilmu-vision-v1.3', choices: [{ message: { content: visionQueue.shift() ?? '' } }] });
+    }
+    if (system.includes('Audit Agent')) {
+      return reply(200, { model: 'ilmu-mini-v3.3', choices: [{ message: { content: narrativeReply(ilmuMode === 'invent-figure' ? 'RM200.00' : '') } }] });
+    }
+    if (system.includes('Intelligence Agent')) {
+      const facts = JSON.parse(body.messages[1].content);
+      const first = facts[0];
+      const summary = ilmuMode === 'invent-figure' ? 'Switching supplier could save RM350.00 a month.' : `${first.productKey} is at ${first.latestPrice}.`;
+      return reply(200, { model: 'ilmu-mini-v3.3', choices: [{ message: { content: JSON.stringify({ summary,
+        items: [{ supplierId: first.supplierId, productKey: first.productKey, insight: `Latest approved price ${first.latestPrice}.`, suggestion: 'Confirm the agreed price for next month.' }] }) } }] });
+    }
     const content = ilmuMode === 'garbage' ? 'Sure, here are the pairs!' : JSON.stringify({ pairs: [
       { document: 'invoice', line: 1, poLine: 1, confidence: 'high', reason: 'Minyak masak is cooking oil, both 5L' },
       { document: 'invoice', line: 2, poLine: 2, confidence: 'high', reason: 'Beras is rice, both 10kg' },
@@ -62,8 +88,8 @@ const ilmu = createServer((req, res) => {
   });
 });
 await new Promise((resolve) => ilmu.listen(0, '127.0.0.1', resolve));
-const tenants = [{ id: 'contract-a', token: randomBytes(24).toString('hex') }, { id: 'contract-b', token: randomBytes(24).toString('hex') }];
-const [A, B] = tenants;
+const tenants = ['contract-a', 'contract-b', 'contract-c'].map((id) => ({ id, token: randomBytes(24).toString('hex') }));
+const [A, B, C] = tenants;
 const directory = await mkdtemp(join(tmpdir(), 'semak-contract-'));
 const server = spawn(process.execPath, ['dist/backend/src/index.js'], {
   cwd: backend, stdio: ['ignore', 'pipe', 'pipe'],
@@ -165,7 +191,7 @@ try {
   assert.equal((await call('GET', '/health', { expect: 200 })).data.ok, true);
   const session = (await call('GET', '/session', { expect: 200 })).data;
   assert.equal(session.workspace, null);
-  assert.equal(session.features.aiPairing, true);
+  assert.deepEqual(session.features, { aiPairing: true, aiNarrative: true, aiInsights: true, aiVision: true });
   await call('POST', '/session', { body: { token: 'wrong-token-wrong-token-wrong-token' }, expect: 401, code: 'UNAUTHENTICATED' });
   const signedIn = await call('POST', '/session', { body: { token: A.token }, expect: 200 });
   assert.equal(signedIn.data.workspace, A.id);
@@ -359,6 +385,77 @@ try {
   await call('POST', '/reconciliations/' + failed.reconciliationId + '/pairing-suggestions', { tenant: A, expect: 409, code: 'NO_VALID_INPUT' });
   await call('POST', pairPath + '/pairing-suggestions', { tenant: B, expect: 404, code: 'NOT_FOUND' });
   pass('AI failures (used-up quota, non-JSON reply) → 503 AI_UNAVAILABLE and the audit still runs; approved, failed and foreign records refused');
+
+  // Audit Agent write-up on the held RM180 sample.
+  await call('POST', rec + '/audit-narrative', { tenant: A, body: { language: 'fr' }, expect: 400, code: 'VALIDATION_ERROR' });
+  await call('POST', '/reconciliations/' + unpaired.reconciliationId + '/audit-narrative', { tenant: A, body: {}, expect: 409, code: 'NO_SNAPSHOT' });
+  const narrated = (await call('POST', rec + '/audit-narrative', { tenant: A, body: { language: 'ms' }, expect: 200 })).data;
+  assert.equal(narrated.language, 'ms');
+  assert.deepEqual(narrated.narrative.findings.map((f) => f.type), ['QUANTITY_OVERBILLING', 'PRICE_MISMATCH']);
+  const narrativeSent = ilmuRequests.at(-1).body;
+  assert.match(narrativeSent.messages[0].content, /Bahasa Malaysia/);
+  assert.match(narrativeSent.messages[1].content, /"difference": "RM180\.00"/);
+  assert.equal(ilmuRequests.at(-1).headers['x-ilmu-no-capture'], 'true');
+  ilmuMode = 'invent-figure';
+  const invented = await call('POST', rec + '/audit-narrative', { tenant: A, expect: 503, code: 'AI_UNAVAILABLE' });
+  assert.match(invented.data.error.message, /RM200\.00/);
+  ilmuMode = 'pairs';
+  pass('Audit Agent write-up: language chosen, engine figures sent, invented finding dropped; a draft with RM200.00 (not calculated) is refused');
+
+  // Intelligence Agent insights from approved prices.
+  const insight = (await call('POST', '/intelligence/insights', { tenant: A, body: { language: 'zh' }, expect: 200 })).data;
+  assert.ok(insight.facts.length >= 3 && insight.facts.every((f) => f.observations >= 1));
+  assert.equal(insight.insights.items.length, 1);
+  ilmuMode = 'invent-figure';
+  assert.match((await call('POST', '/intelligence/insights', { tenant: A, expect: 503, code: 'AI_UNAVAILABLE' })).data.error.message, /RM350\.00/);
+  ilmuMode = 'pairs';
+  const insightB = (await call('POST', '/intelligence/insights', { tenant: B, body: {}, expect: 200 })).data;
+  assert.ok(insightB.facts.every((f) => f.supplierId === 'supplier-one' && f.observations === 1), 'B sees only its own approved prices');
+  const callsBefore = ilmuRequests.length;
+  const noPrices = (await call('POST', '/intelligence/insights', { tenant: C, expect: 200 })).data;
+  assert.deepEqual([noPrices.facts, noPrices.insights, noPrices.model], [[], null, null]);
+  assert.equal(ilmuRequests.length, callsBefore, 'no model call without approved prices');
+  pass('Intelligence Agent insights: facts from approved prices returned with the text, per workspace; none → no model call; an invented RM350.00 saving is refused');
+
+  // Scanned documents read by the ILMU vision model, parsed by the rule-based parser.
+  const fixtures = new URL('./ocr-fixtures/', import.meta.url);
+  const transcripts = {
+    po: 'ABC SUPPLIES SDN BHD\nPURCHASE ORDER\nPO No: PO-1001 Date: 01/12/2026\n| 1 | Cooking Oil 5L | 20 | CTN | RM40.00 | RM800.00 |\n| 2 | Rice 10kg | 10 | BAG | RM25.00 | RM250.00 |\n| 3 | Sugar 1kg | 5 | PKT | RM2.00 | RM10.00 |',
+    do: 'DELIVERY ORDER\nDO No: DO-1001 Ref: PO-1001 Date: 02/12/2026\n1 Cooking Oil 5L 18 CTN\n2 Rice 10kg 10 BAG\n3 Sugar 1kg 5 PKT',
+    invoice: '```\nSUPPLIER INVOICE\n**Invoice No: INV-3001** Ref: PO-1001 Date: 03/12/2026\n1 Cooking Oil 5L 20 CTN RM45.00 RM900.00\n2 Rice 10kg 10 BAG RM25.00 RM250.00\n3 Sugar 1kg 5 PKT RM2.00 RM10.00\n```',
+  };
+  visionQueue.push(transcripts.po, transcripts.do, transcripts.invoice);
+  const scanForm = new FormData();
+  scanForm.set('branchId', 'branch-one');
+  scanForm.set('supplierId', 'supplier-one');
+  for (const role of ['po', 'do', 'invoice']) {
+    const name = { po: 'PO-1001.png', do: 'DO-1001.png', invoice: 'INV-1001.png' }[role];
+    scanForm.set(role, new Blob([await readFile(new URL(name, fixtures))], { type: 'image/png' }), name);
+  }
+  const visionBefore = ilmuRequests.length;
+  const scanned = (await call('POST', '/reconciliations', { tenant: A, form: scanForm, expect: 202 })).data;
+  const visionCalls = ilmuRequests.slice(visionBefore);
+  assert.equal(visionCalls.length, 3);
+  assert.ok(visionCalls.every((c) => c.body.model === 'ilmu-vision-v1.3' && c.body.messages[0].content[1].image_url.url.startsWith('data:image/png;base64,')));
+  assert.ok(visionCalls.every((c) => c.headers['x-ilmu-no-capture'] === 'true' && !c.body.response_format));
+  for (const role of ['po', 'do', 'invoice']) {
+    assert.equal(scanned.extraction[role].source, 'ai_vision');
+    assert.equal(scanned.extraction[role].lineCount, 3);
+    assert.ok(scanned.extraction[role].missingFields.includes('aiTranscriptionReview'));
+  }
+  assert.equal(scanned.extraction.invoice.documentNumber, 'INV-3001');
+  assert.equal(scanned.snapshot.netDifference, '180.00');
+  assert.equal(scanned.snapshot.payableAmount, '980.00');
+  ilmuMode = 'vision-down';
+  const fallback = new FormData();
+  fallback.set('branchId', 'b');
+  fallback.set('supplierId', 's');
+  fallback.set('po', new Blob([await readFile(new URL('PO-1001.png', fixtures))], { type: 'image/png' }), 'PO-1001.png');
+  const noVision = (await call('POST', '/reconciliations', { tenant: A, form: fallback, expect: 202 })).data;
+  assert.equal(noVision.status, 'failed', 'with ILMU down and local OCR off, the file is kept for retry');
+  assert.match(noVision.extraction.po.error, /retried|failed/i);
+  ilmuMode = 'pairs';
+  pass('ILMU vision: 3 PNG scans transcribed (markdown and pipes cleaned), parsed to 9 lines, RM180 reproduced, flagged for review; ILMU down → failed record kept for retry');
 
   // Logs and prices
   assert.ok((await call('GET', '/agents/runs', { tenant: A, expect: 200 })).data.runs.length > 0);

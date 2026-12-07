@@ -5,6 +5,7 @@
  *   ILMU_API_KEY     required to enable AI features
  *   ILMU_BASE_URL    default https://api.ilmu.ai/v1
  *   ILMU_MODEL       default ilmu-mini-v3.3 (available on pay-as-you-go; nemo-super needs a Claw plan)
+ *   ILMU_VISION_MODEL default ilmu-vision-v1.3, for reading scanned documents; set to "off" to keep local OCR only
  *   ILMU_TIMEOUT_MS  default 30000
  *
  * Every request sends X-ILMU-No-Capture: true so ILMU keeps only the usage record, not the
@@ -22,6 +23,8 @@ export interface IlmuConfig {
   apiKey: string;
   baseUrl: string;
   model: string;
+  /** null when ILMU_VISION_MODEL=off. */
+  visionModel: string | null;
   timeoutMs: number;
 }
 
@@ -32,6 +35,7 @@ export function ilmuConfig(env: NodeJS.ProcessEnv = process.env): IlmuConfig | n
     apiKey,
     baseUrl: (env.ILMU_BASE_URL?.trim() || 'https://api.ilmu.ai/v1').replace(/\/+$/, ''),
     model: env.ILMU_MODEL?.trim() || 'ilmu-mini-v3.3',
+    visionModel: env.ILMU_VISION_MODEL?.trim().toLowerCase() === 'off' ? null : env.ILMU_VISION_MODEL?.trim() || 'ilmu-vision-v1.3',
     timeoutMs: Number(env.ILMU_TIMEOUT_MS) > 0 ? Number(env.ILMU_TIMEOUT_MS) : 30_000,
   };
 }
@@ -59,17 +63,16 @@ function explain(status: number, code: string | null, reason: string | null, mes
   return `ILMU request failed (${status}${code ? ' ' + code : ''}): ${message}`.slice(0, 300);
 }
 
-/**
- * Sends a system and user prompt in JSON mode and returns the parsed object.
- * The system prompt must describe the JSON shape; callers validate the result.
- */
-export async function chatJson(config: IlmuConfig, system: string, user: string, maxTokens = 2000): Promise<{ data: unknown; model: string; usage: unknown }> {
+type Message = { role: 'system' | 'user'; content: string | Array<Record<string, unknown>> };
+
+/** Posts one chat completion with retries and returns the reply text. */
+async function complete(config: IlmuConfig, payload: { model: string; messages: Message[]; max_tokens: number; json: boolean }) {
   const body = JSON.stringify({
-    model: config.model,
+    model: payload.model,
     temperature: 0,
-    max_tokens: maxTokens,
-    response_format: { type: 'json_object' },
-    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+    max_tokens: payload.max_tokens,
+    ...(payload.json ? { response_format: { type: 'json_object' } } : {}),
+    messages: payload.messages,
   });
   for (let attempt = 0; ; attempt++) {
     let res: Response;
@@ -99,10 +102,30 @@ export async function chatJson(config: IlmuConfig, system: string, user: string,
     const reply = await res.json() as { model?: string; usage?: unknown; choices?: Array<{ message?: { content?: string | null } }> };
     const content = reply.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) throw new IlmuError('ILMU returned an empty reply', res.status, null);
-    try {
-      return { data: parseJsonReply(content), model: reply.model ?? config.model, usage: reply.usage ?? null };
-    } catch {
-      throw new IlmuError('ILMU returned a reply that is not JSON', res.status, null);
-    }
+    return { content, model: reply.model ?? payload.model, usage: reply.usage ?? null };
   }
+}
+
+/**
+ * Sends a system and user prompt in JSON mode and returns the parsed object.
+ * The system prompt must describe the JSON shape; callers validate the result.
+ */
+export async function chatJson(config: IlmuConfig, system: string, user: string, maxTokens = 2000): Promise<{ data: unknown; model: string; usage: unknown }> {
+  const reply = await complete(config, { model: config.model, max_tokens: maxTokens, json: true,
+    messages: [{ role: 'system', content: system }, { role: 'user', content: user }] });
+  try {
+    return { data: parseJsonReply(reply.content), model: reply.model, usage: reply.usage };
+  } catch {
+    throw new IlmuError('ILMU returned a reply that is not JSON', 200, null);
+  }
+}
+
+/** Sends one image (PNG or JPEG) with an instruction to the vision model and returns its plain-text reply. */
+export async function readImage(config: IlmuConfig, image: Uint8Array, mime: string, instruction: string, maxTokens = 4000) {
+  if (!config.visionModel) throw new IlmuError('ILMU vision is turned off', null, null);
+  const url = `data:${mime};base64,${Buffer.from(image).toString('base64')}`;
+  const reply = await complete(config, { model: config.visionModel, max_tokens: maxTokens, json: false, messages: [{
+    role: 'user', content: [{ type: 'text', text: instruction }, { type: 'image_url', image_url: { url, detail: 'high' } }],
+  }] });
+  return { text: reply.content, model: reply.model };
 }

@@ -26,11 +26,16 @@ const databaseDirectory = process.env.PGLITE_DIR?.trim();
 const persistent = Boolean(databaseUrl || databaseDirectory);
 const identify = persistent ? workspaceAccess(process.env.SEMAK_TENANTS) : () => 'demo';
 const postgres = persistent ? await postgresRepository(databaseUrl, databaseDirectory) : undefined;
+/** Which AI features the browser may show. All need ILMU_API_KEY; vision can be turned off on its own. */
+function aiFeatures() {
+  const config = ilmuConfig();
+  return { aiPairing: Boolean(config), aiNarrative: Boolean(config), aiInsights: Boolean(config), aiVision: Boolean(config?.visionModel) };
+}
 const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, secure: process.env.NODE_ENV === 'production', path: '/api/v1' };
 
 app.get('/api/v1/session', (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ authRequired: persistent, workspace: identify(req.get('Authorization'), req.get('Cookie')), features: { aiPairing: Boolean(ilmuConfig()) } });
+  res.json({ authRequired: persistent, workspace: identify(req.get('Authorization'), req.get('Cookie')), features: aiFeatures() });
 });
 app.post('/api/v1/session', (req, res) => {
   const token = req.body?.token;
@@ -40,7 +45,7 @@ app.post('/api/v1/session', (req, res) => {
     return;
   }
   res.set('Cache-Control', 'no-store');
-  res.cookie(cookieName, token, cookieOptions).json({ authRequired: true, workspace, features: { aiPairing: Boolean(ilmuConfig()) } });
+  res.cookie(cookieName, token, cookieOptions).json({ authRequired: true, workspace, features: aiFeatures() });
 });
 app.delete('/api/v1/session', (_req, res) => {
   res.clearCookie(cookieName, cookieOptions).status(204).end();

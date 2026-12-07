@@ -15,6 +15,9 @@ import { startTask, logTool, finishTask, listTasks } from '../services/agent-tas
 import { idempotent } from '../services/idempotency.service.js';
 import { chatJson, ilmuConfig, IlmuError } from '../services/ilmu.service.js';
 import { suggestPairings } from '../agents/document.pairing.js';
+import { LANGUAGES, narrativePrompt, narrativeSystemPrompt, NarrativeRejected, validateNarrative, type Language } from '../agents/audit.narrative.js';
+import { insightsPrompt, insightsSystemPrompt, InsightsRejected, priceFacts, validateInsights } from '../agents/intelligence.insights.js';
+import type { AgentType } from '../services/agent-task-log.service.js';
 
 /**
  * Reconciliation API (implementation-contract.md §5).
@@ -364,27 +367,73 @@ router.post('/reconciliations/:id/pairing-suggestions', async (req, res) => {
     return error(res, 409, 'NO_VALID_INPUT', 'Finish document extraction before asking for pairings');
   }
   if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
-  const config = ilmuConfig();
-  if (!config) return error(res, 503, 'AI_NOT_CONFIGURED', 'AI pairing is not set up on this server (ILMU_API_KEY)');
-  const task = startTask('document', rec.id, rec.inputVersion);
-  try {
+  const input = rec.input;
+  await withIlmu(res, 'document', rec.id, rec.inputVersion, 'suggest_product_pairings()', async (config) => {
     let model = config.model;
-    const result = await suggestPairings(rec.input, async (system, user) => {
+    const result = await suggestPairings(input, async (system, user) => {
       const reply = await chatJson(config, system, user);
       model = reply.model;
       return reply.data;
     });
-    logTool(task, 'suggest_product_pairings()', { model, unmatchedLines: result.candidates, suggestions: result.suggestions.length });
+    return { summary: { model, unmatchedLines: result.candidates, suggestions: result.suggestions.length },
+      body: { reconciliationId: rec.id, revision: rec.revision, model, unmatchedLines: result.candidates, suggestions: result.suggestions } };
+  });
+});
+
+function language(value: unknown, res: Response): Language | null {
+  if (value === undefined) return 'en';
+  if (typeof value === 'string' && Object.hasOwn(LANGUAGES, value)) return value as Language;
+  error(res, 400, 'VALIDATION_ERROR', 'language must be one of: ' + Object.keys(LANGUAGES).join(', '));
+  return null;
+}
+
+/**
+ * Runs one ILMU-backed agent step with the task log. A missing key answers 503 AI_NOT_CONFIGURED,
+ * an ILMU failure or a rejected reply answers 503 AI_UNAVAILABLE; the rest of the workflow is unaffected.
+ * Error responses are not saved, so a failed task stays out of the stored log; the server log keeps it.
+ */
+async function withIlmu(res: Response, agent: AgentType, reconciliationId: string | null, inputVersion: number | null, tool: string,
+  work: (config: NonNullable<ReturnType<typeof ilmuConfig>>) => Promise<{ summary: Record<string, unknown>; body: unknown }>) {
+  const config = ilmuConfig();
+  if (!config) return error(res, 503, 'AI_NOT_CONFIGURED', 'AI is not set up on this server (ILMU_API_KEY)');
+  const task = startTask(agent, reconciliationId, inputVersion);
+  try {
+    const { summary, body } = await work(config);
+    logTool(task, tool, summary);
     finishTask(task, 'completed');
-    res.json({ reconciliationId: rec.id, revision: rec.revision, model, unmatchedLines: result.candidates, suggestions: result.suggestions });
+    return res.json(body);
   } catch (err) {
-    const message = err instanceof IlmuError ? err.message : 'AI pairing failed';
-    logTool(task, 'suggest_product_pairings()', { model: config.model, message }, 'failed');
+    const known = err instanceof IlmuError || err instanceof NarrativeRejected || err instanceof InsightsRejected;
+    const message = known ? (err as Error).message : 'The AI step failed';
+    if (!known) console.error(err);
+    logTool(task, tool, { model: config.model, message }, 'failed');
     finishTask(task, 'failed', message);
-    // Error responses are not saved, so the failed task stays out of the stored log; the server log keeps it.
-    console.warn(`[ilmu] pairing failed for ${rec.id}: ${message}`);
+    console.warn(`[ilmu] ${tool} failed${reconciliationId ? ' for ' + reconciliationId : ''}: ${message}`);
     return error(res, 503, 'AI_UNAVAILABLE', message);
   }
+}
+
+// POST /reconciliations/:id/audit-narrative — Audit Agent drafts an explanation of each finding and
+// a message to the supplier from the current audit run. Draft only: nothing is saved or decided.
+router.post('/reconciliations/:id/audit-narrative', async (req, res) => {
+  const rec = findReconciliation(req.params.id);
+  if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
+  const lang = language(req.body?.language, res);
+  if (!lang) return;
+  if (!rec.auditRunId || !rec.snapshot || !rec.investigatedFindings) return error(res, 409, 'NO_SNAPSHOT', 'Run the audit before asking for a write-up');
+  const base = { reconciliationId: rec.id, auditRunId: rec.auditRunId, language: lang };
+  if (rec.investigatedFindings.length === 0) return res.json({ ...base, model: null, narrative: null, reason: 'The audit found no differences to explain.' });
+  const context = {
+    supplierId: rec.supplierId,
+    documents: { po: rec.extraction.po?.documentNumber ?? null, do: rec.extraction.do?.documentNumber ?? null, invoice: rec.extraction.invoice?.documentNumber ?? null },
+    snapshot: rec.snapshot, findings: rec.investigatedFindings,
+  };
+  await withIlmu(res, 'audit', rec.id, rec.inputVersion, 'draft_audit_narrative()', async (config) => {
+    const reply = await chatJson(config, narrativeSystemPrompt(lang), narrativePrompt(context), 3000);
+    const narrative = validateNarrative(reply.data, context);
+    return { summary: { model: reply.model, language: lang, findings: narrative.findings.length },
+      body: { ...base, model: reply.model, narrative } };
+  });
 });
 
 // POST /reconciliations/:id/reconcile — run audit on current stored input.
@@ -556,6 +605,21 @@ router.get('/intelligence/price-history', (_req, res) => {
   }, null);
   const comparison = latest ? comparePrices(latest, priceHistory.filter((o) => o.observationId !== latest.observationId)) : null;
   res.json({ priceRuleVersion: PRICE_RULE_VERSION, observations: priceHistory, latestComparison: comparison });
+});
+
+// POST /intelligence/insights — Intelligence Agent writes purchasing analysis and negotiation points
+// from price facts computed over approved observations. The facts are returned with the text.
+router.post('/intelligence/insights', async (req, res) => {
+  const lang = language(req.body?.language, res);
+  if (!lang) return;
+  const facts = priceFacts(tenantState().priceHistory);
+  if (facts.length === 0) return res.json({ language: lang, model: null, facts, insights: null, reason: 'No approved prices yet. Approve an invoice first.' });
+  await withIlmu(res, 'intelligence', null, null, 'write_price_insights()', async (config) => {
+    const reply = await chatJson(config, insightsSystemPrompt(lang), insightsPrompt(facts), 3000);
+    const insights = validateInsights(reply.data, facts);
+    return { summary: { model: reply.model, language: lang, facts: facts.length, items: insights.items.length },
+      body: { language: lang, model: reply.model, facts, insights } };
+  });
 });
 
 // GET /reconciliations/:id/export — CSV of the audited snapshot + decisions.

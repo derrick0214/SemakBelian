@@ -3,7 +3,7 @@
   "info": {
     "title": "SemakBelian API",
     "version": "1.0.0",
-    "description": "The API the SemakBelian server implements today. `npm run verify:contract` checks real responses against this file. The earlier target design is kept in docs/openapi-target.json.\n\n## Sign-in\nDemo mode (no database configured) needs no sign-in. Workspace mode needs a workspace token as `Authorization: Bearer <token>`, or the `semak_workspace` cookie from `POST /session`. A record from another workspace answers 404, never 403.\n\n## Writes, revisions and retries\nEvery record write except upload and audit requires `expectedRevision`, the `revision` you last read. If the record changed, the server answers `409 REVISION_CONFLICT` with `details.currentRevision` and `details.currentStatus`; reload with GET and retry. Two writes to the same workspace at the same moment can also produce `409 STATE_CONFLICT`; retry it.\n\nWrite endpoints accept an optional `Idempotency-Key` header. Retrying with the same key and the same request returns the first successful response again, with `Idempotent-Replayed: true`, and changes nothing. The same key with a different request returns `409 IDEMPOTENCY_KEY_REUSED`. Keys are kept per workspace and endpoint; the last 500 are kept. Errors are not stored, so a failed request can be retried with the same key.\n\n## Errors\nEvery error body is `{ \"error\": { \"code\", \"message\", \"requestId\", \"details?\" } }`. Every /api/v1 response carries `X-Request-Id`.\n\n| HTTP | code | Meaning |\n|---|---|---|\n| 400 | VALIDATION_ERROR | A field is missing or invalid. |\n| 400 | FILE_REJECTED | The file is not a real PDF, JPEG or PNG. |\n| 401 | UNAUTHENTICATED | Missing or invalid workspace token. |\n| 404 | NOT_FOUND | Unknown record, line, document or endpoint, or a record in another workspace. |\n| 409 | REVISION_CONFLICT | The record changed since you read it. |\n| 409 | STATE_CONFLICT | Another write to the workspace finished first. Retry. |\n| 409 | IDEMPOTENCY_KEY_REUSED | The key was used for a different request. |\n| 409 | INVALID_STATE | The record is not in a status that allows this action. |\n| 409 | READ_ONLY | Approved records cannot change. |\n| 409 | NO_VALID_INPUT | Extraction has not produced input yet, or failed. |\n| 409 | NO_SNAPSHOT | Run the audit before exporting. |\n| 409 | STALE_AUDIT_RUN | The review names an older audit run. |\n| 409 | UNRESOLVED_FINDINGS | Approval needs every finding explained with a note, comparable lines and no unmatched lines. |\n| 409 | DOCUMENT_EVIDENCE_MISSING | A document number or readable page is missing. |\n| 409 | PO_REFERENCE_MISMATCH | The DO or invoice cites another PO. |\n| 409 | RECEIPT_UNCONFIRMED | Approval needs receiptConfirmed: true. |\n| 409 | DUPLICATE_INVOICE | This supplier invoice number is already approved in the workspace. |\n| 413 | FILE_TOO_LARGE | A file is over 10 MB. |\n| 503 | AI_NOT_CONFIGURED | No ILMU API key on the server. AI features are off; everything else works. |\n| 503 | AI_UNAVAILABLE | ILMU did not give a usable answer. Retry later or pair by hand. |\n| 500 | INTERNAL_ERROR | Unexpected server error. Report the requestId. |\n\n## Typical flow\n1. `POST /reconciliations` with po, do, invoice \u2192 `reconciliationId`, `revision`.\n2. Optional: `POST /reconciliations/{id}/pairing-suggestions` for AI pairing of differently named products, then `PATCH /reconciliations/{id}/inputs` and `POST /reconciliations/{id}/conversions`, each with the latest `expectedRevision`.\n3. `POST /reconciliations/{id}/reconcile` \u2192 `auditRunId`, `revision`, findings.\n4. `POST /reconciliations/{id}/reviews` with that `auditRunId` and `revision` as `expectedRevision`.\n5. `GET /reconciliations/{id}/export` for the CSV."
+    "description": "The API the SemakBelian server implements today. `npm run verify:contract` checks real responses against this file. The earlier target design is kept in docs/openapi-target.json.\n\n## Sign-in\nDemo mode (no database configured) needs no sign-in. Workspace mode needs a workspace token as `Authorization: Bearer <token>`, or the `semak_workspace` cookie from `POST /session`. A record from another workspace answers 404, never 403.\n\n## Writes, revisions and retries\nEvery record write except upload and audit requires `expectedRevision`, the `revision` you last read. If the record changed, the server answers `409 REVISION_CONFLICT` with `details.currentRevision` and `details.currentStatus`; reload with GET and retry. Two writes to the same workspace at the same moment can also produce `409 STATE_CONFLICT`; retry it.\n\nWrite endpoints accept an optional `Idempotency-Key` header. Retrying with the same key and the same request returns the first successful response again, with `Idempotent-Replayed: true`, and changes nothing. The same key with a different request returns `409 IDEMPOTENCY_KEY_REUSED`. Keys are kept per workspace and endpoint; the last 500 are kept. Errors are not stored, so a failed request can be retried with the same key.\n\n## Errors\nEvery error body is `{ \"error\": { \"code\", \"message\", \"requestId\", \"details?\" } }`. Every /api/v1 response carries `X-Request-Id`.\n\n| HTTP | code | Meaning |\n|---|---|---|\n| 400 | VALIDATION_ERROR | A field is missing or invalid. |\n| 400 | FILE_REJECTED | The file is not a real PDF, JPEG or PNG. |\n| 401 | UNAUTHENTICATED | Missing or invalid workspace token. |\n| 404 | NOT_FOUND | Unknown record, line, document or endpoint, or a record in another workspace. |\n| 409 | REVISION_CONFLICT | The record changed since you read it. |\n| 409 | STATE_CONFLICT | Another write to the workspace finished first. Retry. |\n| 409 | IDEMPOTENCY_KEY_REUSED | The key was used for a different request. |\n| 409 | INVALID_STATE | The record is not in a status that allows this action. |\n| 409 | READ_ONLY | Approved records cannot change. |\n| 409 | NO_VALID_INPUT | Extraction has not produced input yet, or failed. |\n| 409 | NO_SNAPSHOT | Run the audit before exporting. |\n| 409 | STALE_AUDIT_RUN | The review names an older audit run. |\n| 409 | UNRESOLVED_FINDINGS | Approval needs every finding explained with a note, comparable lines and no unmatched lines. |\n| 409 | DOCUMENT_EVIDENCE_MISSING | A document number or readable page is missing. |\n| 409 | PO_REFERENCE_MISMATCH | The DO or invoice cites another PO. |\n| 409 | RECEIPT_UNCONFIRMED | Approval needs receiptConfirmed: true. |\n| 409 | DUPLICATE_INVOICE | This supplier invoice number is already approved in the workspace. |\n| 413 | FILE_TOO_LARGE | A file is over 10 MB. |\n| 503 | AI_NOT_CONFIGURED | No ILMU API key on the server. AI features are off; everything else works. |\n| 503 | AI_UNAVAILABLE | ILMU did not give a usable answer, or the answer used a figure the engine did not calculate. Retry later or continue by hand. |\n| 500 | INTERNAL_ERROR | Unexpected server error. Report the requestId. |\n\n## Typical flow\n1. `POST /reconciliations` with po, do, invoice → `reconciliationId`, `revision`.\n2. Optional: `POST /reconciliations/{id}/pairing-suggestions` for AI pairing of differently named products, then `PATCH /reconciliations/{id}/inputs` and `POST /reconciliations/{id}/conversions`, each with the latest `expectedRevision`.\n3. `POST /reconciliations/{id}/reconcile` → `auditRunId`, `revision`, findings.\n4. `POST /reconciliations/{id}/reviews` with that `auditRunId` and `revision` as `expectedRevision`.\n5. `GET /reconciliations/{id}/export` for the CSV."
   },
   "servers": [
     {
@@ -898,6 +898,126 @@
         }
       }
     },
+    "/reconciliations/{id}/audit-narrative": {
+      "post": {
+        "operationId": "draftAuditNarrative",
+        "summary": "Audit Agent drafts an explanation of each finding and a message to the supplier",
+        "description": "Uses the current audit run. Sends the engine figures, evidence lines and investigation results to ILMU with X-ILMU-No-Capture. A draft only: nothing is saved or decided. A reply with any money amount, decimal or percentage the engine did not calculate is rejected with AI_UNAVAILABLE.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ReconciliationId"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "language": {
+                    "$ref": "#/components/schemas/Language"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Draft, or narrative null when the audit found no differences (the model is not called).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "reconciliationId",
+                    "auditRunId",
+                    "language",
+                    "model",
+                    "narrative"
+                  ],
+                  "properties": {
+                    "reconciliationId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "auditRunId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "language": {
+                      "$ref": "#/components/schemas/Language"
+                    },
+                    "model": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "narrative": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/AuditNarrative"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown language. Codes: `VALIDATION_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "No audit run yet, or a concurrent write. Codes: `NO_SNAPSHOT`, `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI is not set up, ILMU could not answer, or the reply was rejected (for example it used a figure the engine did not calculate). Nothing else is affected. Codes: `AI_NOT_CONFIGURED`, `AI_UNAVAILABLE`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/reconciliations/{id}/reconcile": {
       "post": {
         "operationId": "runAudit",
@@ -1255,6 +1375,115 @@
           }
         }
       }
+    },
+    "/intelligence/insights": {
+      "post": {
+        "operationId": "writePriceInsights",
+        "summary": "Intelligence Agent writes purchasing analysis and negotiation points from approved prices",
+        "description": "The price facts are computed from finance-approved observations and returned with the text, so each figure can be traced. A reply with a figure not in the facts is rejected with AI_UNAVAILABLE. Nothing is saved except the agent log.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "language": {
+                    "$ref": "#/components/schemas/Language"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Facts and insights, or insights null with a reason when there are no approved prices (the model is not called).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "language",
+                    "model",
+                    "facts",
+                    "insights"
+                  ],
+                  "properties": {
+                    "language": {
+                      "$ref": "#/components/schemas/Language"
+                    },
+                    "model": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "facts": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PriceFact"
+                      }
+                    },
+                    "insights": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/Insights"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown language. Codes: `VALIDATION_ERROR`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "409": {
+            "description": "A concurrent write. Codes: `STATE_CONFLICT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI is not set up, ILMU could not answer, or the reply was rejected (for example it used a figure the engine did not calculate). Nothing else is affected. Codes: `AI_NOT_CONFIGURED`, `AI_UNAVAILABLE`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1375,7 +1604,7 @@
           "approved",
           "failed"
         ],
-        "description": "Lifecycle: upload \u2192 input_review (or failed) \u2192 reconcile \u2192 finance_review \u2192 review \u2192 approved | on_hold. Corrections and conversions return the record to input_review."
+        "description": "Lifecycle: upload → input_review (or failed) → reconcile → finance_review → review → approved | on_hold. Corrections and conversions return the record to input_review."
       },
       "DocumentRole": {
         "type": "string",
@@ -1762,7 +1991,7 @@
           "netDifference": {
             "type": "string",
             "pattern": "^-?\\d+(\\.\\d+)?$",
-            "description": "invoiceTotal \u2212 payableAmount."
+            "description": "invoiceTotal − payableAmount."
           },
           "quantityDifferenceTotal": {
             "type": "string",
@@ -1865,8 +2094,10 @@
             "enum": [
               "pdf_text",
               "ocr",
+              "ai_vision",
               "manual_review"
-            ]
+            ],
+            "description": "ai_vision: transcribed by the ILMU vision model, then parsed by the rule-based parser; missingFields then includes aiTranscriptionReview so finance checks it against the original."
           },
           "lineCount": {
             "type": "integer"
@@ -2692,12 +2923,25 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "aiPairing"
+              "aiPairing",
+              "aiNarrative",
+              "aiInsights",
+              "aiVision"
             ],
-            "description": "aiPairing is true when the server has an ILMU API key, so the AI pairing button can be shown.",
+            "description": "Which AI features the server can run. All need an ILMU API key; aiVision can be turned off on its own with ILMU_VISION_MODEL=off.",
             "properties": {
               "aiPairing": {
                 "type": "boolean"
+              },
+              "aiNarrative": {
+                "type": "boolean"
+              },
+              "aiInsights": {
+                "type": "boolean"
+              },
+              "aiVision": {
+                "type": "boolean",
+                "description": "Scanned pages and photos are read by the ILMU vision model before local OCR."
               }
             }
           }
@@ -2758,6 +3002,174 @@
           "unitDiffers": {
             "type": "boolean",
             "description": "The units differ, so a packaging conversion may also be needed."
+          }
+        }
+      },
+      "Language": {
+        "type": "string",
+        "enum": [
+          "en",
+          "ms",
+          "zh"
+        ],
+        "default": "en",
+        "description": "English, Bahasa Malaysia or Simplified Chinese."
+      },
+      "AuditNarrative": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "summary",
+          "findings",
+          "supplierMessage"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "productKey",
+                "explanation"
+              ],
+              "properties": {
+                "type": {
+                  "$ref": "#/components/schemas/FindingType"
+                },
+                "productKey": {
+                  "type": "string"
+                },
+                "explanation": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "supplierMessage": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "subject",
+              "body"
+            ],
+            "properties": {
+              "subject": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "PriceFact": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "supplierId",
+          "productKey",
+          "unit",
+          "observations",
+          "branches",
+          "firstDate",
+          "latestDate",
+          "latestPrice",
+          "lowestPrice",
+          "highestPrice",
+          "comparison"
+        ],
+        "description": "Computed from approved price observations, not by the model.",
+        "properties": {
+          "supplierId": {
+            "type": "string"
+          },
+          "productKey": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "observations": {
+            "type": "integer"
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "firstDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "latestDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "latestPrice": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "lowestPrice": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "highestPrice": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Decimal string. Money is MYR with 2 decimals."
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/PriceComparison"
+          }
+        }
+      },
+      "Insights": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "summary",
+          "items"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "supplierId",
+                "productKey",
+                "insight",
+                "suggestion"
+              ],
+              "properties": {
+                "supplierId": {
+                  "type": "string"
+                },
+                "productKey": {
+                  "type": "string"
+                },
+                "insight": {
+                  "type": "string"
+                },
+                "suggestion": {
+                  "type": "string",
+                  "description": "A negotiation or purchasing point to raise with the supplier."
+                }
+              }
+            }
           }
         }
       }

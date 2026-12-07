@@ -26,9 +26,9 @@ node -e "const r=()=>require('crypto').randomBytes(24).toString('hex');console.l
 
 ## 2b. ILMU API key（可选）
 
-AI 商品配对需要 ILMU API key。在 [ILMU Console](https://console.ilmu.ai/dashboard/keys) 为测试环境单独创建一个 key（例如 `semakbelian-render`），只填在 Render 的 `ILMU_API_KEY` 环境变量里。不填时 AI 按钮不显示，其他流程照常。
+AI 功能（扫描件识别、商品配对、异常说明和供应商沟通稿、采购分析）需要 ILMU API key。在 [ILMU Console](https://console.ilmu.ai/dashboard/keys) 为测试环境单独创建一个 key（例如 `semakbelian-render`），只填在 Render 的 `ILMU_API_KEY` 环境变量里。不填时 AI 按钮不显示，扫描件只用本地 OCR，其他流程照常。
 
-`ILMU_MODEL` 默认 `ilmu-mini-v3.3`（按量付费可用）。账号是 Claw 套餐才能改用 `nemo-super`。按量付费余额用完时，AI 配对返回 `503 AI_UNAVAILABLE`，核对和审批不受影响。
+`ILMU_MODEL` 默认 `ilmu-mini-v3.3`（按量付费可用）。账号是 Claw 套餐才能改用 `nemo-super`。按量付费余额用完时，AI 功能返回 `503 AI_UNAVAILABLE`，扫描件退回本地 OCR，核对和审批不受影响。
 
 部署前可在本地先验证 key：
 
