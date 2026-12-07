@@ -50,4 +50,6 @@ npm run verify            # contract, PGlite persistence and release checks
 npm run verify:postgres   # needs DATABASE_URL, see above
 ```
 
+To deploy the team test environment on Render and check it with two workspaces, follow `docs/deployment.md`. `backend/demo-data/verify-deployment.mjs` runs the acceptance flow against any deployed URL, before and after a restart.
+
 `npm run verify:contract` checks that every route is documented and that every status, error code and response body matches `docs/openapi.json`, including replayed and conflicting writes and five concurrent edits.

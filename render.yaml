@@ -1,6 +1,16 @@
-# Same-origin frontend and API. For synthetic demo data only.
+# Same-origin frontend and API. Team test environment for synthetic and anonymised documents only.
+# Steps and checks: docs/deployment.md
 services:
   - type: web
     name: semakbelian
     runtime: docker
     healthCheckPath: /api/v1/health
+    envVars:
+      # PostgreSQL connection string. Managed providers usually need ?sslmode=require at the end.
+      - key: DATABASE_URL
+        sync: false
+      # JSON array of workspaces: [{"id":"cafe-a","token":"<32+ random characters>"}, ...]
+      - key: SEMAK_TENANTS
+        sync: false
+      - key: OCR_ENABLED
+        value: "1"
