@@ -18,7 +18,7 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 | 命令 | 覆盖内容 |
 |---|---|
 | `npm test` | 29 项后端单元测试 |
-| `npm run verify` | 接口契约（19 个接口、并发、幂等）、本地 PGlite 持久化、release 冒烟 |
+| `npm run verify` | 接口契约（19 个接口、并发、幂等、错单号拦截）、本地 PGlite 持久化、release 冒烟 |
 | `npm run verify:postgres` | 对 `DATABASE_URL` 指向的 PostgreSQL 跑两家企业的完整流程和重启恢复 |
 | `node backend/demo-data/verify-deployment.mjs` | 对部署后的 URL 跑两家企业验收，重启后加 `--after-restart` |
 
@@ -69,9 +69,11 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [x] 通过构建后端到端冒烟测试，覆盖网页入口、PDF 核对、原件预览、搁置、CSV、正常审批和本地价格写入。
 - [x] 通过 29 项后端单元测试。
 - [x] 对照 OpenAPI 完成请求形状、版本校验和接口返回的一致性验收。`docs/openapi.json` 改为已实现接口的契约（原目标契约保留为 `docs/openapi-target.json`），`npm run verify:contract` 逐一校验 19 个接口的状态码、错误码和返回结构。记录写入必须带 `expectedRevision`，旧版本审批返回 409 `REVISION_CONFLICT` 并给出当前版本和状态。
-- [ ] 完成错单号、解析失败、重试、旧版本审批及企业访问隔离的端到端验收。
-  - 已覆盖：错误 PO 引用会标出待复核（`negative-e2e.ts`）；无法解析的 PDF 保留为 failed 记录并可重试；旧版本审批返回 409 `REVISION_CONFLICT`，旧核对结果返回 409 `STALE_AUDIT_RUN`；企业互访一律 404（`verify-contract`、`verify-postgres`、`verify-deployment`）。
-  - 待补：引用其他 PO 的单据在批准时被 `PO_REFERENCE_MISMATCH` 拦截的端到端测试。
+- [x] 完成错单号、解析失败、重试、旧版本审批及企业访问隔离的端到端验收。
+  - 错单号：DO 或发票引用 PO-1009 而 PO 是 PO-1001 时，提取结果显示该引用，金额相符也不能批准（409 `PO_REFERENCE_MISMATCH`），不写入价格历史，可以搁置（`npm run verify:contract`）。去掉该检查后测试会失败，已确认。
+  - 解析失败与重试：无法解析的 PDF 保留为 failed 记录，可调用重试；非 failed 记录重试返回 409 `INVALID_STATE`。
+  - 旧版本审批：旧 revision 返回 409 `REVISION_CONFLICT`，旧核对结果返回 409 `STALE_AUDIT_RUN`。
+  - 企业隔离：互访记录、原件、CSV、审批一律 404（`verify-contract`、`verify-postgres`、`verify-deployment`）。
 - [x] 验证两个本地工作区分别登录，并隔离核对记录、原件、CSV、价格和日志。
 - [x] 用浏览器实测编译后的工作台：登录、上传三份 PDF、显示 RM180、核对、搁置、CSV 下载，控制台无报错。界面显示规则版本，不再出现 "rule engine v?"。
 - [ ] 接入个人账号与财务角色。生产部署使用私有对象存储并验证访问隔离。

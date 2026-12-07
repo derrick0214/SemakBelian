@@ -115,12 +115,17 @@ async function call(method, path, { tenant, body, form, headers = {}, expect, co
 }
 const pdfs = {};
 for (const name of ['PO-1001.pdf', 'DO-1001.pdf', 'INV-1001.pdf']) pdfs[name] = await readFile(new URL('./' + name, import.meta.url));
-function uploadForm({ clean = false, invoiceNumber, branch = true, files = ['po', 'do', 'invoice'] } = {}) {
+function uploadForm({ clean = false, invoiceNumber, branch = true, files = ['po', 'do', 'invoice'], poReference = {} } = {}) {
   const form = new FormData();
   if (branch) { form.set('branchId', 'branch-one'); form.set('supplierId', 'supplier-one'); }
   for (const [role, name] of [['po', 'PO-1001.pdf'], ['do', 'DO-1001.pdf'], ['invoice', 'INV-1001.pdf']]) {
     if (!files.includes(role)) continue;
     let bytes = pdfs[name];
+    if (poReference[role]) {
+      const text = bytes.toString('latin1').replace('Ref: PO-1001', 'Ref: ' + poReference[role]);
+      assert.equal(text.length, bytes.length);
+      bytes = Buffer.from(text, 'latin1');
+    }
     if (role === 'invoice' && (clean || invoiceNumber)) {
       let text = bytes.toString('latin1');
       if (clean) text = text.replace('20 CTN RM45.00 RM900.00', '18 CTN RM40.00 RM720.00');
@@ -265,6 +270,22 @@ try {
   await call('POST', '/reconciliations/' + otherWorkspace.reconciliationId + '/reviews', { tenant: B, body: { ...approve, expectedRevision: otherAudit.revision, auditRunId: otherAudit.auditRunId, receiptConfirmed: true }, expect: 200 });
   await call('POST', cleanPath + '/reviews', { tenant: B, body: approve, expect: 404, code: 'NOT_FOUND' });
   pass('approval: receipt required, price comparisons, read-only after approval, duplicate invoice blocked, other workspace independent');
+
+  // A DO or invoice that cites another PO: shown for review, approval refused, hold still allowed.
+  for (const [role, number] of [['invoice', 'INV-1003'], ['do', 'INV-1004']]) {
+    const wrong = (await call('POST', '/reconciliations', { tenant: A, form: uploadForm({ clean: true, invoiceNumber: number, poReference: { [role]: 'PO-1009' } }), expect: 202 })).data;
+    assert.equal(wrong.extraction[role].poReference, 'PO-1009');
+    assert.equal(wrong.extraction.po.documentNumber, 'PO-1001');
+    assert.equal(wrong.snapshot.netDifference, '0.00', 'amounts agree, so only the reference check can stop approval');
+    const wrongPath = '/reconciliations/' + wrong.reconciliationId;
+    const wrongAudit = (await call('POST', wrongPath + '/reconcile', { tenant: A, expect: 200 })).data;
+    const wrongReview = { ...approve, expectedRevision: wrongAudit.revision, auditRunId: wrongAudit.auditRunId, receiptConfirmed: true };
+    await call('POST', wrongPath + '/reviews', { tenant: A, body: wrongReview, expect: 409, code: 'PO_REFERENCE_MISMATCH' });
+    assert.equal((await call('GET', wrongPath, { tenant: A, expect: 200 })).data.status, 'finance_review');
+    assert.equal((await call('POST', wrongPath + '/reviews', { tenant: A, body: { ...wrongReview, decision: 'hold' }, expect: 200 })).data.status, 'on_hold');
+  }
+  assert.ok((await call('GET', '/intelligence/price-history', { tenant: A, expect: 200 })).data.observations.every((item) => item.sourceLineId.startsWith(clean.reconciliationId)));
+  pass('DO or invoice citing PO-1009 against PO-1001: reference shown, approval → 409 PO_REFERENCE_MISMATCH, no price written, hold allowed');
 
   // Logs and prices
   assert.ok((await call('GET', '/agents/runs', { tenant: A, expect: 200 })).data.runs.length > 0);
