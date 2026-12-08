@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   draftAuditNarrative, exportCsvUrl, fetchReconciliation, previewUrl, retryExtraction, runAudit, submitReview,
-  type AiLanguage, type AuditNarrativeResponse, type DocumentLine, type DocumentRole, type InvestigatedFinding, type ReconciliationDetail,
+  EXTRA_ROLES, type AiLanguage, type AuditNarrativeResponse, type DocumentLine, type DocumentRole, type InvestigatedFinding, type ReconciliationDetail,
 } from '../services/api';
 import { InputReviewWorkspace } from '../components/InputReviewWorkspace';
 import { canDecide, namedByAccount, useActor } from '../session';
@@ -47,6 +47,7 @@ function headline(d: ReconciliationDetail) {
   if (d.status === 'failed') return `A document from ${d.supplierId} could not be read`;
   if (!s) return `Delivery from ${d.supplierId}`;
   if (positive(s.netDifference)) return `${d.supplierId} has invoiced ${money(s.netDifference)} more than you ordered and received`;
+  if (s.findings.length && s.creditTotal !== undefined && s.findings.every((f) => f.remainingAmount === '0.00')) return `${d.supplierId}'s credit note settles every difference on the invoice`;
   if (s.findings.length) return `${d.supplierId}'s invoice needs a check before payment`;
   return `${d.supplierId}'s invoice matches what you ordered and received`;
 }
@@ -55,7 +56,7 @@ function Copies({ detail }: { detail: ReconciliationDetail }) {
   const all = rows(detail);
   const bad = marks(detail);
   const ext = detail.extraction as Record<string, { documentNumber: string | null; documentDate?: string | null } | undefined>;
-  const totals: Record<DocumentRole, string | null> = {
+  const totals: Partial<Record<DocumentRole, string | null>> = {
     po: detail.input ? sumLines(detail.input.poLines) : null, do: null, invoice: detail.snapshot?.invoiceTotal ?? null,
   };
   return (
@@ -92,6 +93,32 @@ function Copies({ detail }: { detail: ReconciliationDetail }) {
   );
 }
 
+/** A second or third DO, a return note or a credit note, each as its own small copy under the three. */
+function Extras({ detail }: { detail: ReconciliationDetail }) {
+  const ext = detail.extraction as Record<string, { documentNumber: string | null; documentDate?: string | null } | undefined>;
+  const present = EXTRA_ROLES.filter((role) => ext[role] || (detail.input?.[`${role}Lines`]?.length ?? 0) > 0);
+  if (!present.length) return null;
+  return (
+    <div className="extras">
+      {present.map((role) => (
+        <article key={role} className={`copy paper ${role} typed`} aria-label={ROLE_NAMES[role]}>
+          <h3>{ROLE_NAMES[role]}</h3>
+          <div className="no">{ext[role]?.documentNumber ?? 'No number read'}</div>
+          <div className="date">{ext[role]?.documentDate ?? ' '}</div>
+          {(detail.input?.[`${role}Lines`] ?? []).map((line) => (
+            <a key={line.lineNumber} className="ln" href={previewUrl(detail.id, role)} target="_blank" rel="noreferrer" title="Open the page this line was read from">
+              <span title={line.rawName}>{line.rawName}</span>
+              <span className="qty">{role === 'return' ? '−' : ''}{line.quantity ?? '?'} {line.unit ?? ''}</span>
+              <span className="where">line {line.lineNumber}</span>
+              {role === 'credit' && <span className="price">{money(line.netAmount ?? line.unitPrice)}</span>}
+            </a>
+          ))}
+        </article>
+      ))}
+    </div>
+  );
+}
+
 function sumLines(lines: DocumentLine[]) {
   const sen = lines.reduce((t, l) => t + (l.netAmount ? Math.round(Number(l.netAmount) * 100) : 0), 0);
   const s = String(sen).padStart(3, '0');
@@ -104,7 +131,7 @@ function Originals({ detail }: { detail: ReconciliationDetail }) {
     <section className="originals">
       <h2>Originals</h2>
       <div className="files">
-        {ROLES.filter((r) => ext[r]).map((role) => {
+        {[...ROLES, ...EXTRA_ROLES].filter((r) => ext[r]).map((role) => {
           const e = ext[role]!;
           const how = e.error ? 'Could not be read' : e.source === 'ai_vision' ? 'Scan or photo, read by ILMU vision. Check it against the original'
             : e.source === 'ocr' ? 'Scan or photo, read by OCR. Check it against the original' : e.source === 'pdf_text' ? 'Text read from the PDF' : 'Needs reading by hand';
@@ -166,7 +193,8 @@ function Tally({ detail }: { detail: ReconciliationDetail }) {
   return (
     <section className="tally">
       <div className="t"><span>Invoice {detail.extraction.invoice?.documentNumber ?? ''}</span><span>{money(s.invoiceTotal)}</span></div>
-      <div className="t less"><span>PO and signed DO support</span><span>{money(s.payableAmount)}</span></div>
+      {s.creditTotal !== undefined && <div className="t credit"><span>Credit note {detail.extraction.credit?.documentNumber ?? ''}</span><span>{money(s.creditTotal)}</span></div>}
+      <div className="t less"><span>PO and signed {detail.input?.do2Lines?.length || detail.input?.returnLines?.length ? 'DOs, after returns,' : 'DO'} support</span><span>{money(s.payableAmount)}</span></div>
       <div className={`t sum${over ? '' : ' even'}`}><span>{over ? 'To query' : 'Difference'}</span><span>{money(s.netDifference)}</span></div>
       {over && (
         <div className="of">
@@ -183,9 +211,13 @@ function Finding({ f, decision, onDecide, open }: { f: InvestigatedFinding; deci
     <div className="find">
       <div className="ft"><span>{FINDING_TITLES[f.type] ?? f.type}</span>{positive(f.amount) && <span>{money(f.amount)}</span>}</div>
       <p>{f.productKey}: {f.description}</p>
+      {f.creditedAmount !== undefined && positive(f.creditedAmount) && (
+        <p className="credited">{f.remainingAmount === '0.00' ? `Settled by the credit note (${money(f.creditedAmount)}). Nothing left to query.`
+          : `The credit note covers ${money(f.creditedAmount)}; ${money(f.remainingAmount)} is left to query.`}</p>
+      )}
       <div className="refs">{(f.evidence ?? []).map((e) => <span key={e.role + e.lineNumber} className={`doc ${e.role}`}>{ROLE_SHORT[e.role]} line {e.lineNumber}</span>)}</div>
       {f.investigation.some((s) => s.tool !== 'retrieve_document_evidence()') && <ul className="checked">{f.investigation.filter((s) => s.tool !== 'retrieve_document_evidence()').map((step, i) => <li key={i}>{step.result}</li>)}</ul>}
-      {open && onDecide && (
+      {open && onDecide && f.remainingAmount !== '0.00' && (
         <label className="decide-one">Outcome
           <select value={decision ?? 'needs_information'} onChange={(e) => onDecide(e.target.value)}>
             <option value="needs_information">Waiting for information</option>
@@ -211,11 +243,13 @@ function Decision({ detail, onDone }: { detail: ReconciliationDetail; onDone: (d
   const [error, setError] = useState('');
   const s = detail.snapshot;
   const blocked = findings.filter((f) => HARD.includes(f.type));
-  const unexplained = findings.filter((f) => decisions[findingKey(f)] !== 'explained');
-  const canApprove = Boolean(s?.comparableLineCount && !s.unmatchedLines.length && receipt && signer && !blocked.length && !unexplained.length && (findings.length === 0 || note.trim()));
+  // A difference the credit note settles in full needs no explanation.
+  const open = findings.filter((f) => f.remainingAmount !== '0.00');
+  const unexplained = open.filter((f) => decisions[findingKey(f)] !== 'explained');
+  const canApprove = Boolean(s?.comparableLineCount && !s.unmatchedLines.length && receipt && signer && !blocked.length && !unexplained.length && (!open.length || note.trim()));
   const why = !receipt ? 'Tick that you have seen the signed delivery order.' : !signer ? 'Enter your name.'
     : blocked.length ? 'Resolve the missing evidence or units first. Hold it until then.'
-    : unexplained.length ? 'Mark each finding as explained, with a note, to approve.' : findings.length && !note.trim() ? 'Add a note explaining the findings.' : '';
+    : unexplained.length ? 'Mark each finding as explained, with a note, to approve.' : open.length && !note.trim() ? 'Add a note explaining the findings.' : '';
   const submit = async (decision: 'approve' | 'hold') => {
     if (!detail.auditRunId) return;
     setBusy(true); setError('');
@@ -320,7 +354,7 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
               <p>At least one file could not be read. Try reading it again, or upload a clearer copy as a new check.</p>
               <button className="btn" disabled={busy} onClick={() => act(() => retryExtraction(detail.id, detail.revision))}>Try reading again</button>
             </div>
-          ) : <Copies detail={detail} />}
+          ) : <><Copies detail={detail} /><Extras detail={detail} /></>}
           <p className="note-line">Underlined in red: a figure the other copies do not support. Select a line to open the page it was read from.</p>
 
           {!decided && detail.status !== 'failed' && (

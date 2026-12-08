@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import multer from 'multer';
 import type { DocumentRole } from '../../../shared/types/reconciliation.js';
+import { ALL_ROLES } from '../engines/roles.js';
 
 /**
  * File upload guardrails (blueprint §16): type, size and magic-byte checks.
@@ -9,11 +10,11 @@ import type { DocumentRole } from '../../../shared/types/reconciliation.js';
 
 export const ALLOWED_MIME = ['application/pdf', 'image/jpeg', 'image/png'] as const;
 export const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
-export const ALLOWED_ROLES: DocumentRole[] = ['po', 'do', 'invoice'];
+export const ALLOWED_ROLES: DocumentRole[] = ALL_ROLES;
 
 export const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_FILE_SIZE, files: 3 },
+  limits: { fileSize: MAX_FILE_SIZE, files: ALL_ROLES.length },
 });
 
 export interface FileCheckResult {

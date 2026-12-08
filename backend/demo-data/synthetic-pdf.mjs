@@ -41,3 +41,24 @@ export function malayInvoiceSample(invoiceNumber = 'INV-2001') {
       '1 Minyak Masak 5L 20 CTN RM45.00 RM900.00', '2 Beras 10kg 10 BAG RM25.00 RM250.00', '3 Gula Pasir 1kg 5 PKT RM2.00 RM10.00']),
   };
 }
+
+/**
+ * A delivery split over two trips, with goods sent back and a credit note:
+ * PO 20 CTN oil at RM40; DO 12 CTN and a second DO 8 CTN; 2 CTN returned; invoice for 20 CTN;
+ * credit note for the 2 returned cartons (RM80). The credit settles the difference, so it can be
+ * approved without an explanation.
+ */
+export function splitDeliverySample(invoiceNumber = 'INV-3001') {
+  const header = (title, number, date, ref = 'Ref: PO-3001') => ['ABC SUPPLIES SDN BHD', title, `${number}   ${ref}   Date: ${date}`];
+  return {
+    po: syntheticPdf([...header('PURCHASE ORDER', 'PO No: PO-3001', '01/12/2026', ''),
+      '1 Cooking Oil 5L 20 CTN RM40.00 RM800.00', '2 Rice 10kg 10 BAG RM25.00 RM250.00']),
+    do: syntheticPdf([...header('DELIVERY ORDER', 'DO No: DO-3001', '02/12/2026'), '1 Cooking Oil 5L 12 CTN', '2 Rice 10kg 10 BAG']),
+    do2: syntheticPdf([...header('DELIVERY ORDER', 'DO No: DO-3002', '04/12/2026'), '1 Cooking Oil 5L 8 CTN']),
+    return: syntheticPdf([...header('RETURN NOTE', 'Return Note No: RN-3001', '05/12/2026'), 'Damaged on arrival', '1 Cooking Oil 5L 2 CTN']),
+    invoice: syntheticPdf([...header('SUPPLIER INVOICE', `Invoice No: ${invoiceNumber}`, '05/12/2026'),
+      '1 Cooking Oil 5L 20 CTN RM40.00 RM800.00', '2 Rice 10kg 10 BAG RM25.00 RM250.00', 'Total RM1,050.00']),
+    credit: syntheticPdf([...header('CREDIT NOTE', 'Credit Note No: CN-3001', '06/12/2026', `For: ${invoiceNumber}`),
+      '1 Cooking Oil 5L 2 CTN RM40.00 RM80.00']),
+  };
+}

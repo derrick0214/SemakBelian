@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { createServer } from 'node:http';
-import { malayInvoiceSample } from './synthetic-pdf.mjs';
+import { malayInvoiceSample, splitDeliverySample } from './synthetic-pdf.mjs';
 
 const backend = fileURLToPath(new URL('../', import.meta.url));
 const spec = JSON.parse(await readFile(new URL('../../docs/openapi.json', import.meta.url), 'utf8'));
@@ -490,6 +490,29 @@ try {
   assert.equal(prices.observations.length, 6, 'INV-1002 and the winning INV-1008 approval, 3 lines each');
   await call('GET', '/no-such-endpoint', { tenant: A, expect: 404, code: 'NOT_FOUND' });
   pass('agent runs, price history, unknown endpoint');
+
+  // A delivery over two trips, a return note and a credit note (workspace B)
+  const split = splitDeliverySample('INV-3001');
+  const splitForm = new FormData();
+  splitForm.set('branchId', 'branch-one'); splitForm.set('supplierId', 'supplier-one');
+  for (const [role, bytes] of Object.entries(split)) splitForm.set(role, new Blob([bytes], { type: 'application/pdf' }), role + '.pdf');
+  const splitUpload = (await call('POST', '/reconciliations', { tenant: B, form: splitForm, expect: 202 })).data;
+  assert.deepEqual(Object.fromEntries(Object.entries(splitUpload.extraction).map(([role, x]) => [role, x.documentNumber])),
+    { po: 'PO-3001', do: 'DO-3001', invoice: 'INV-3001', do2: 'DO-3002', return: 'RN-3001', credit: 'CN-3001' });
+  const splitPath = '/reconciliations/' + splitUpload.reconciliationId;
+  const splitRecord = (await call('GET', splitPath, { tenant: B, expect: 200 })).data;
+  assert.deepEqual([splitRecord.input.do2Lines.length, splitRecord.input.returnLines.length, splitRecord.input.creditLines.length], [1, 1, 1]);
+  assert.equal(splitRecord.snapshot.creditTotal, '80.00');
+  assert.equal(splitRecord.snapshot.netDifference, '0.00');
+  const splitAudit = (await call('POST', splitPath + '/reconcile', { tenant: B, expect: 200 })).data;
+  assert.deepEqual(splitAudit.findings.map((f) => [f.type, f.amount, f.creditedAmount, f.remainingAmount]), [['QUANTITY_OVERBILLING', '80.00', '80.00', '0.00']]);
+  assert.match(splitAudit.findings[0].description, /DO 12 \+ 8, 2 returned, so 18 received/);
+  assert.equal((await call('GET', splitPath + '/documents/credit/preview', { tenant: B, expect: 200 })).data.subarray(0, 5).toString(), '%PDF-');
+  await call('GET', splitPath + '/documents/receipt/preview', { tenant: B, expect: 404, code: 'NOT_FOUND' });
+  const splitApproved = (await call('POST', splitPath + '/reviews', { tenant: B, body: { expectedRevision: splitAudit.revision, auditRunId: splitAudit.auditRunId,
+    decision: 'approve', reviewedBy: 'Contract reviewer', receiptConfirmed: true, findingDecisions: [] }, expect: 200 })).data;
+  assert.equal(splitApproved.status, 'approved');
+  pass('two delivery orders add up, a return note subtracts, a credit note settles the difference → approved without an explanation');
 
   // Personal accounts and roles (workspace C, signed in by its workspace token as the owner)
   const cookieOf = (res) => res.headers.getSetCookie().map((c) => c.split(';')[0]).find((c) => c.startsWith('semak_session=') && c.length > 20);

@@ -1,7 +1,10 @@
 // API client + shared types mirrored from shared/types/reconciliation.ts
 // (frontend can't import across the monorepo root without extra config in V1).
 
-export type DocumentRole = 'po' | 'do' | 'invoice';
+export type DocumentRole = 'po' | 'do' | 'invoice' | 'do2' | 'do3' | 'return' | 'credit';
+/** Optional documents: a second and third delivery order, a return note and a credit note. */
+export const EXTRA_ROLES = ['do2', 'do3', 'return', 'credit'] as const;
+export type ExtraRole = (typeof EXTRA_ROLES)[number];
 
 export interface DocumentLine {
   lineNumber: number;
@@ -22,6 +25,8 @@ export interface Finding {
   description: string;
   evidence: Array<{ role: DocumentRole; lineNumber: number }>;
   status: string;
+  creditedAmount?: string;
+  remainingAmount?: string;
 }
 
 export interface Snapshot {
@@ -33,6 +38,7 @@ export interface Snapshot {
   findings: Finding[];
   comparableLineCount: number;
   unmatchedLines: Array<{ role: string; lineNumber: number; reason: string }>;
+  creditTotal?: string;
 }
 
 export interface DemoCase {
@@ -87,11 +93,12 @@ export async function runDemoCase(id: string): Promise<ReconcileResponse> {
   return handle(await fetch(`${BASE}/demo-cases/${id}/reconcile`, { method: 'POST' }));
 }
 
-export async function uploadDocuments(files: { po?: File; do?: File; invoice?: File }, procurement?: { branchId: string; supplierId: string }, idempotencyKey = newIdempotencyKey()): Promise<UploadResponse> {
+export async function uploadDocuments(files: Partial<Record<DocumentRole, File>>, procurement?: { branchId: string; supplierId: string }, idempotencyKey = newIdempotencyKey()): Promise<UploadResponse> {
   const form = new FormData();
   if (files.po) form.append('po', files.po);
   if (files.do) form.append('do', files.do);
   if (files.invoice) form.append('invoice', files.invoice);
+  for (const role of EXTRA_ROLES) if (files[role]) form.append(role, files[role]!);
   if (procurement) {
     form.append('branchId', procurement.branchId);
     form.append('supplierId', procurement.supplierId);
@@ -111,6 +118,8 @@ export interface InvestigatedFinding {
   recommendation: string;
   status: string;
   investigation: Array<{ tool: string; result: string; inconclusive?: boolean }>;
+  creditedAmount?: string;
+  remainingAmount?: string;
 }
 
 export interface AuditResponse {
@@ -201,7 +210,7 @@ export interface ReconciliationDetail {
   revision: number;
   ruleVersion: string;
   inputVersion: number;
-  input: { poLines: DocumentLine[]; doLines: DocumentLine[]; invoiceLines: DocumentLine[] } | null;
+  input: ({ poLines: DocumentLine[]; doLines: DocumentLine[]; invoiceLines: DocumentLine[] } & Partial<Record<`${ExtraRole}Lines`, DocumentLine[]>>) | null;
   snapshot: Snapshot | null;
   lineEvidence?: Record<string, LineEvidence[]>;
   inputChanges?: Array<{ at: string; changedBy: string; role: string; lineNumber: number; field: string; oldValue: string | null; newValue: string; reason?: string }>;
@@ -249,7 +258,7 @@ export function previewUrl(id: string, role: string): string {
 }
 
 export interface CorrectionChange {
-  role: 'po' | 'do' | 'invoice';
+  role: DocumentRole;
   lineNumber: number;
   field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName' | 'productId';
   value: string | null;

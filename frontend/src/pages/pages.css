@@ -167,3 +167,18 @@ details.fix .corrections { padding-bottom: 18px; }
 .side .me b { color: var(--ink); font-size: 13px; }
 .signin .switch { font-size: 13px; }
 .account { max-width: 460px; margin-top: 20px; }
+
+/* Extra documents: a second or third DO, a return note, a credit note */
+.slots.extra { margin-top: 14px; }
+.slots.extra .slot { min-height: 180px; }
+.slot.empty.do2, .slot.empty.do3 { border-color: #C98A9B; background: rgba(245,211,220,.3); }
+.slot.empty.credit { border-color: #BFA83E; background: rgba(246,227,132,.25); }
+.slot .drop .linkish { margin-top: 6px; }
+.add-docs { margin: 12px 0 0; color: var(--ink-soft); }
+.paper.do2, .paper.do3, .doc.do2, .doc.do3 { background: var(--pink); }
+.paper.credit, .doc.credit { background: var(--canary); }
+.extras { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-top: 10px; }
+.extras .copy { padding-bottom: 12px; }
+.extras .copy .ln { grid-template-columns: 1fr auto; }
+.find .credited { font-size: 13px; color: var(--green); margin-top: 4px; }
+.tally .credit span:last-child::before { content: "less "; color: var(--ink-soft); font-size: 13px; }

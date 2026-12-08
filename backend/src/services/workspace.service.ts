@@ -7,7 +7,8 @@ import type { AgentTask } from './agent-task-log.service.js';
 import type { IdempotencyRecord } from './idempotency.service.js';
 import type { PriceObservation } from '../agents/intelligence.price.js';
 import type { StoredReconciliation } from '../routes/reconciliations.js';
-import type { DocumentLine, DocumentRole } from '../../../shared/types/reconciliation.js';
+import type { DocumentLine, DocumentRole, ReconciliationInput } from '../../../shared/types/reconciliation.js';
+import { ALL_ROLES } from '../engines/roles.js';
 
 /**
  * Per-request unit of work over the business tables (database/migrations/001_core_schema.sql).
@@ -17,7 +18,7 @@ import type { DocumentLine, DocumentRole } from '../../../shared/types/reconcili
  * never conflict, and a stale write to the same record answers 409 STATE_CONFLICT.
  */
 
-const ROLES: DocumentRole[] = ['po', 'do', 'invoice'];
+const ROLES: DocumentRole[] = ALL_ROLES;
 type Files = NonNullable<StoredReconciliation['files']>;
 
 export class StateConflict extends Error {}
@@ -258,9 +259,10 @@ async function loadAggregate(db: Database, orgId: string, id: string): Promise<O
     db.query('select 1 from approved_invoice_keys where org_id = $1 and reconciliation_id = $2', [orgId, id]),
   ]);
 
-  const input = { poLines: [] as DocumentLine[], doLines: [] as DocumentLine[], invoiceLines: [] as DocumentLine[] };
+  // The three main documents always have a line list; extra documents only when they have lines.
+  const input: ReconciliationInput = { poLines: [], doLines: [], invoiceLines: [] };
   for (const l of lines.rows) {
-    input[`${l.role as DocumentRole}Lines`].push({
+    (input[`${l.role as DocumentRole}Lines`] ??= []).push({
       lineNumber: Number(l.line_number), rawName: String(l.raw_name), supplierSku: text(l.supplier_sku), productId: text(l.product_key),
       quantity: text(l.quantity), unit: text(l.unit), unitPrice: text(l.unit_price), netAmount: text(l.net_amount),
     });

@@ -8,6 +8,7 @@
  * math stays in reconciliation.engine.ts.
  */
 import type { DocumentLine, DocumentRole } from '../../../shared/types/reconciliation.js';
+import { QUANTITY_ONLY_ROLES } from '../engines/roles.js';
 import { PDFParse } from 'pdf-parse';
 import { imageReader, type ImageReader } from './vision-ocr.service.js';
 
@@ -83,9 +84,12 @@ export function parseLineItems(text: string): { lines: DocumentLine[]; evidence:
 }
 
 const DOC_NO_RE = /\b(?:invoice|inv|delivery\s?order|d\/?o|purchase\s?order|p\/?o)[\s#:no.]*([A-Z0-9][-A-Z0-9\/]*\d[A-Z0-9\/]*)/i;
+/** Return notes and credit notes name themselves first; their text also cites the DO or invoice they relate to. */
+const RETURN_NO_RE = /\b(?:goods\s?return(?:ed)?\s?note|return\s?note|grn|r\/?n)[\s#:no.]*([A-Z0-9][-A-Z0-9\/]*\d[A-Z0-9\/]*)/i;
+const CREDIT_NO_RE = /\b(?:credit\s?note|c\/?n)[\s#:no.]*([A-Z0-9][-A-Z0-9\/]*\d[A-Z0-9\/]*)/i;
 
-export function extractHeaderFields(text: string) {
-  const docMatch = text.match(DOC_NO_RE);
+export function extractHeaderFields(text: string, role: DocumentRole = 'po') {
+  const docMatch = (role === 'return' ? text.match(RETURN_NO_RE) : role === 'credit' ? text.match(CREDIT_NO_RE) : null) ?? text.match(DOC_NO_RE);
   const poRef = text.match(/\b(?:p\.?o\.?\s*(?:ref(?:erence)?|no)\.?|ref(?:erence)?\.?)\s*[:#]?\s*(PO[- /]?[A-Z0-9]*\d[A-Z0-9/-]*)/i);
   const dateMatch = text.match(
     /\b(\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\b/i,
@@ -103,7 +107,7 @@ export function missingFields(result: Omit<ExtractionResult, 'missingFields' | '
   if (result.lines.length === 0) missing.push('lineItems');
   for (const line of result.lines) {
     if (!line.quantity) missing.push(`line${line.lineNumber}.quantity`);
-    if (result.role !== 'do' && !line.unitPrice) missing.push(`line${line.lineNumber}.unitPrice`);
+    if (!QUANTITY_ONLY_ROLES.includes(result.role) && !line.unitPrice) missing.push(`line${line.lineNumber}.unitPrice`);
     if (!line.unit) missing.push(`line${line.lineNumber}.unit`);
   }
   return missing;
@@ -149,7 +153,7 @@ export async function extractFromBuffer(
     source = usedVision ? 'ai_vision' : 'ocr';
   }
   const text = pages.map((page) => page.text).join('\n');
-  const header = extractHeaderFields(text);
+  const header = extractHeaderFields(text, role);
   const lines: DocumentLine[] = [];
   const evidence: ExtractionResult['lineEvidence'] = [];
   for (const page of pages) {

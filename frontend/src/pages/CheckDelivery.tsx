@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { uploadDocuments, type DocumentRole } from '../services/api';
+import { uploadDocuments, type DocumentRole, type ExtraRole } from '../services/api';
 import { ErrorBox, ROLE_NAMES } from '../ui';
 import { useActor } from '../session';
 import './pages.css';
@@ -8,9 +8,15 @@ const PURPOSE: Record<DocumentRole, string> = {
   po: 'What you ordered, at the agreed price',
   do: 'What arrived and was signed for',
   invoice: 'What the supplier wants you to pay',
+  do2: 'The rest of the order, delivered on another trip',
+  do3: 'A third trip for the same order',
+  return: 'Goods you sent back, such as damaged or expired stock',
+  credit: 'What the supplier takes off this invoice',
 };
+const DROP: Record<DocumentRole, string> = { po: 'PO', do: 'DO', invoice: 'invoice', do2: 'second DO', do3: 'third DO', return: 'return note', credit: 'credit note' };
+const ADD: Record<ExtraRole, string> = { do2: 'a second delivery order', do3: 'a third delivery order', return: 'a return note', credit: 'a credit note' };
 
-function Slot({ role, file, onFile }: { role: DocumentRole; file?: File; onFile: (file?: File) => void }) {
+function Slot({ role, file, onFile, onDrop }: { role: DocumentRole; file?: File; onFile: (file?: File) => void; onDrop?: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   return (
@@ -25,9 +31,10 @@ function Slot({ role, file, onFile }: { role: DocumentRole; file?: File; onFile:
         <div className="got typed"><b>{file.name}</b>{file.type.startsWith('image/') ? 'photo' : 'PDF'}, {(file.size / 1024 / 1024).toFixed(1)} MB{' '}
           <span className="ok">Ready</span> <button className="linkish" onClick={() => onFile(undefined)}>Remove</button></div>
       ) : (
-        <div className="drop"><b>Drop the {role === 'po' ? 'PO' : role === 'do' ? 'DO' : 'invoice'} here</b>
+        <div className="drop"><b>Drop the {DROP[role]} here</b>
           <button className="btn plain" onClick={() => input.current?.click()}>Choose a file</button>
-          <span>PDF, JPG or PNG up to 10 MB. A phone photo works.</span></div>
+          <span>PDF, JPG or PNG up to 10 MB. A phone photo works.</span>
+          {onDrop && <button className="linkish small" onClick={onDrop}>Not needed</button>}</div>
       )}
     </div>
   );
@@ -39,8 +46,14 @@ export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (pa
   const own = actor.branches;
   const [branchId, setBranchId] = useState(own?.length === 1 ? own[0] : '');
   const [supplierId, setSupplierId] = useState('');
+  const [extras, setExtras] = useState<ExtraRole[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const canAdd = (Object.keys(ADD) as ExtraRole[]).filter((role) => !extras.includes(role) && (role !== 'do3' || extras.includes('do2')));
+  const dropExtra = (role: ExtraRole) => {
+    setExtras((list) => list.filter((r) => r !== role && !(role === 'do2' && r === 'do3')));
+    setFiles((prev) => ({ ...prev, [role]: undefined, ...(role === 'do2' ? { do3: undefined } : {}) }));
+  };
   const missing = (['po', 'do', 'invoice'] as const).filter((r) => !files[r]);
   const needsCodes = (persistent && (!branchId.trim() || !supplierId.trim())) || (Boolean(own) && !branchId);
   const start = async () => {
@@ -75,8 +88,20 @@ export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (pa
               <Slot key={role} role={role} file={files[role]} onFile={(file) => setFiles((prev) => ({ ...prev, [role]: file }))} />
             ))}
           </div>
+          {extras.length > 0 && (
+            <div className="slots extra">
+              {extras.map((role) => (
+                <Slot key={role} role={role} file={files[role]} onFile={(file) => setFiles((prev) => ({ ...prev, [role]: file }))} onDrop={() => dropExtra(role)} />
+              ))}
+            </div>
+          )}
+          {canAdd.length > 0 && (
+            <p className="add-docs small">Delivered in several trips, sent goods back, or got a credit note? Add{' '}
+              {canAdd.map((role, i) => <span key={role}>{i > 0 && (i === canAdd.length - 1 ? ' or ' : ', ')}<button className="linkish" onClick={() => setExtras((list) => [...list, role])}>{ADD[role]}</button></span>)}.
+            </p>
+          )}
           <div className="go-row">
-            <button className="btn" disabled={busy || missing.length > 0 || needsCodes} onClick={start}>{busy ? 'Reading the documents…' : 'Check the three documents'}</button>
+            <button className="btn" disabled={busy || missing.length > 0 || needsCodes} onClick={start}>{busy ? 'Reading the documents…' : `Check the ${extras.some((r) => files[r]) ? 'documents' : 'three documents'}`}</button>
             <span className="soft small">{busy ? 'Scans and photos can take a few seconds.'
               : missing.length ? `Add the ${missing.map((r) => (r === 'po' ? 'purchase order' : r === 'do' ? 'delivery order' : 'invoice')).join(' and ')} to start.`
               : needsCodes ? 'Enter the branch and supplier.' : 'Ready to check.'}</span>

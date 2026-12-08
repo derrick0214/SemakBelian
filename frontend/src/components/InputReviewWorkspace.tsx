@@ -9,8 +9,9 @@ import {
   type ReconciliationDetail,
   type DocumentLine,
   type CorrectionChange,
+  type DocumentRole,
 } from '../services/api';
-import { ErrorBox } from '../ui';
+import { ErrorBox, ROLE_NAMES } from '../ui';
 
 /**
  * Input review workspace: original document preview, per-line field
@@ -18,8 +19,8 @@ import { ErrorBox } from '../ui';
  * Implements TODO §2.3/2.4 (contract §3 input_changes + supplier_product_aliases).
  */
 
-type Role = 'po' | 'do' | 'invoice';
-const ROLES: Role[] = ['po', 'do', 'invoice'];
+type Role = DocumentRole;
+const ROLES: Role[] = ['po', 'do', 'invoice', 'do2', 'do3', 'return', 'credit'];
 const FIELDS = ['quantity', 'unitPrice', 'netAmount', 'unit', 'rawName'] as const;
 
 /** Line corrections, AI pairing and unit conversions. Embedded in the reconciliation page, which shows the originals and totals itself. */
@@ -51,7 +52,7 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
   }, [reconciliationId]);
   if (!detail) return error ? <ErrorBox message={error} /> : <p className="muted">Loading input review…</p>;
 
-  const linesOf = (role: Role): DocumentLine[] => detail.input?.[`${role}Lines` as 'poLines' | 'doLines' | 'invoiceLines'] ?? [];
+  const linesOf = (role: Role): DocumentLine[] => detail.input?.[`${role}Lines` as 'poLines'] ?? [];
 
   const applyCorrections = async () => {
     setBusy(true); setError(null); setNotice(null);
@@ -139,7 +140,7 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
         if (lines.length === 0) return null;
         return (
           <div key={role} style={{ marginBottom: '1rem' }}>
-            <h3 style={{ fontSize: '0.9rem' }}>{role.toUpperCase()} lines</h3>
+            <h3 style={{ fontSize: '0.9rem' }}>{ROLE_NAMES[role]} lines</h3>
             <table>
               <thead><tr><th>#</th><th>Product</th><th>Qty</th><th>Unit</th><th>Unit price</th><th>Net</th><th>Source (page)</th><th>Correct</th></tr></thead>
               <tbody>

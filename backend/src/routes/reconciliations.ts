@@ -10,6 +10,8 @@ import { DEMO_CASES } from '../config/demo-data.js';
 import { extractFromBuffer, type ExtractionResult } from '../services/document-reader.service.js';
 import { validateUpload, upload, MAX_FILE_SIZE } from '../services/upload.service.js';
 import type { DocumentRole } from '../../../shared/types/reconciliation.js';
+import { ALL_ROLES, EXTRA_ROLES } from '../engines/roles.js';
+const isRole = (value: unknown): value is DocumentRole => typeof value === 'string' && (ALL_ROLES as string[]).includes(value);
 import { observationFromLine, comparePrices, PRICE_RULE_VERSION, type PriceObservation } from '../agents/intelligence.price.js';
 import { startTask, logTool, finishTask, listTasks } from '../services/agent-task-log.service.js';
 import { idempotent } from '../services/idempotency.service.js';
@@ -142,7 +144,7 @@ async function extractDocuments(rec: StoredReconciliation) {
   const evidence = rec.lineEvidence ?? {};
   const task = startTask('document', rec.id, rec.inputVersion);
   let failed = false;
-  for (const role of ['po', 'do', 'invoice'] as const) {
+  for (const role of ALL_ROLES) {
     const file = rec.files?.[role];
     const previous = rec.extraction[role];
     if (!file || (previous && !previous.error)) continue;
@@ -199,6 +201,7 @@ router.post('/reconciliations', upload.fields([
   { name: 'po', maxCount: 1 },
   { name: 'do', maxCount: 1 },
   { name: 'invoice', maxCount: 1 },
+  ...EXTRA_ROLES.map((name) => ({ name, maxCount: 1 })),
 ]), idempotent, async (req, res) => {
   const files = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
   const provided = Object.entries(files);
@@ -270,7 +273,7 @@ router.get('/reconciliations/:id/documents/:role/preview', async (req, res) => {
   const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   const role = req.params.role;
-  if (role !== 'po' && role !== 'do' && role !== 'invoice') return error(res, 404, 'NOT_FOUND', 'Unknown document role');
+  if (!isRole(role)) return error(res, 404, 'NOT_FOUND', 'Unknown document role');
   const file = (await workspace().loadFiles(rec))[role];
   if (!file) return error(res, 404, 'NOT_FOUND', `No ${req.params.role} document on this record`);
   res.setHeader('Content-Type', file.mimetype);
@@ -291,7 +294,7 @@ router.patch('/reconciliations/:id/inputs', idempotent, async (req, res) => {
   const { changedBy, changes } = req.body as {
     changedBy?: string;
     expectedRevision?: number;
-    changes?: Array<{ role: 'po' | 'do' | 'invoice'; lineNumber: number; field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName' | 'productId'; value: string | null; reason?: string }>;
+    changes?: Array<{ role: DocumentRole; lineNumber: number; field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName' | 'productId'; value: string | null; reason?: string }>;
   };
   const changer = signedName(changedBy);
   if (!changer) return error(res, 400, 'VALIDATION_ERROR', 'changedBy is required');
@@ -304,7 +307,7 @@ router.patch('/reconciliations/:id/inputs', idempotent, async (req, res) => {
   const history: NonNullable<StoredReconciliation['inputChanges']> = [];
   const applied: string[] = [];
   for (const change of changes) {
-    if (!change || !['po', 'do', 'invoice'].includes(change.role) || !allowedFields.has(change.field)) {
+    if (!change || !isRole(change.role) || !allowedFields.has(change.field)) {
       return error(res, 400, 'VALIDATION_ERROR', 'Invalid document role or field');
     }
     const lines = nextInput[`${change.role}Lines` as 'poLines' | 'doLines' | 'invoiceLines'];
@@ -473,7 +476,8 @@ router.post('/reconciliations/:id/audit-narrative', async (req, res) => {
   if (rec.investigatedFindings.length === 0) return res.json({ ...base, model: null, narrative: null, reason: 'The audit found no differences to explain.' });
   const context = {
     supplierId: rec.supplierId,
-    documents: { po: rec.extraction.po?.documentNumber ?? null, do: rec.extraction.do?.documentNumber ?? null, invoice: rec.extraction.invoice?.documentNumber ?? null },
+    documents: { po: rec.extraction.po?.documentNumber ?? null, do: rec.extraction.do?.documentNumber ?? null, invoice: rec.extraction.invoice?.documentNumber ?? null,
+      ...Object.fromEntries(EXTRA_ROLES.filter((role) => rec.extraction[role]).map((role) => [role, rec.extraction[role]?.documentNumber ?? null])) },
     snapshot: rec.snapshot, findings: rec.investigatedFindings,
   };
   await withIlmu(res, 'audit', rec.id, rec.inputVersion, 'draft_audit_narrative()', async (config) => {
@@ -558,7 +562,9 @@ router.post('/reconciliations/:id/reviews', idempotent, async (req, res) => {
 
   if (decision === 'approve') {
     const hardBlockers = ['UNIT_MISMATCH', 'MISSING_DELIVERY_EVIDENCE', 'CALCULATION_MISMATCH'];
-    const unresolved = findings.filter((f) => hardBlockers.includes(f.type) || !decisions.some((entry) =>
+    // A difference a credit note settles in full needs no explanation.
+    const credited = (f: InvestigatedFinding) => f.remainingAmount === '0.00';
+    const unresolved = findings.filter((f) => hardBlockers.includes(f.type) || !credited(f) && !decisions.some((entry) =>
       entry.productKey === f.productKey && entry.type === f.type && entry.status === 'explained' &&
       typeof entry.note === 'string' && entry.note.trim().length > 0,
     ));
@@ -568,11 +574,12 @@ router.post('/reconciliations/:id/reviews', idempotent, async (req, res) => {
       });
     }
     const { po, do: delivery, invoice } = rec.extraction;
-    if ([po, delivery, invoice].some((doc) => !doc?.documentNumber || doc.error ||
+    const extras = EXTRA_ROLES.filter((role) => rec.extraction[role]).map((role) => rec.extraction[role]);
+    if ([po, delivery, invoice, ...extras].some((doc) => !doc?.documentNumber || doc.error ||
         doc.missingFields.some((field) => /^page\d+\.readableText$/.test(field)))) {
-      return error(res, 409, 'DOCUMENT_EVIDENCE_MISSING', 'Verify the identifiers and readable pages on all three documents');
+      return error(res, 409, 'DOCUMENT_EVIDENCE_MISSING', 'Verify the identifiers and readable pages on all the documents');
     }
-    if ([delivery?.poReference, invoice?.poReference].some((reference) => reference && reference !== po?.documentNumber)) {
+    if ([delivery?.poReference, invoice?.poReference, ...extras.map((doc) => doc?.poReference)].some((reference) => reference && reference !== po?.documentNumber)) {
       return error(res, 409, 'PO_REFERENCE_MISMATCH', 'A document references a different purchase order');
     }
     if (receiptConfirmed !== true) return error(res, 409, 'RECEIPT_UNCONFIRMED', 'Confirm the signed delivery order before approval');

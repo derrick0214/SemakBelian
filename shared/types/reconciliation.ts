@@ -3,7 +3,13 @@
  * Money and quantities travel as decimal strings; math happens in the engines.
  */
 
-export type DocumentRole = 'po' | 'do' | 'invoice';
+/**
+ * po, do and invoice are the three documents every check has. A check can add a second and third
+ * delivery order (do2, do3) for a delivery split over several trips, a return note (goods sent back
+ * after delivery) and a supplier credit note.
+ */
+export type DocumentRole = 'po' | 'do' | 'invoice' | 'do2' | 'do3' | 'return' | 'credit';
+/** This file holds types only (it compiles to an empty module); role lists live in backend/src/engines/roles.ts. */
 
 export interface DocumentLine {
   lineNumber: number;
@@ -26,6 +32,10 @@ export interface MatchedLinePair {
   do?: DocumentLine | null;
   invoice?: DocumentLine | null;
   duplicateLines?: Array<{ role: DocumentRole; line: DocumentLine }>;
+  /** Lines of the second and third delivery orders, returns and credit notes for this product. */
+  extraDeliveries?: Array<{ role: DocumentRole; line: DocumentLine }>;
+  returns?: DocumentLine[];
+  credits?: DocumentLine[];
   /** Confirmed conversion: 1 poUnit = factor doUnit, etc. Kept simple for V1: all comparable lines share one unit. */
   unit?: string;
 }
@@ -57,12 +67,19 @@ export interface Finding {
     sourceText?: string | null;
   }>;
   status: FindingStatus;
+  /** Present when a credit note covers this product: the part of amount it covers, and what is left. */
+  creditedAmount?: string;
+  remainingAmount?: string;
 }
 
 export interface ReconciliationInput {
   poLines: DocumentLine[];
   doLines: DocumentLine[];
   invoiceLines: DocumentLine[];
+  do2Lines?: DocumentLine[];
+  do3Lines?: DocumentLine[];
+  returnLines?: DocumentLine[];
+  creditLines?: DocumentLine[];
   /** Confirmed unit conversions, e.g. { 'CTN': { factor: '12', unit: 'BTL' } }. V1: optional. */
   conversions?: Record<string, { factor: string; unit: string }>;
 }
@@ -71,7 +88,9 @@ export interface ReconciliationSnapshot {
   /** Sum of min(poQty, doQty, invoiceQty) * invoiceUnitPrice per comparable line. */
   payableAmount: string;
   invoiceTotal: string;
-  /** invoiceTotal - payableAmount, sum of all findings. */
+  /** Sum of the credit note lines; present only when the check has a credit note. */
+  creditTotal?: string;
+  /** invoiceTotal - creditTotal - payableAmount. */
   netDifference: string;
   quantityDifferenceTotal: string;
   priceDifferenceTotal: string;

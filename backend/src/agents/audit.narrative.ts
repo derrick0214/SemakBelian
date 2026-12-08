@@ -21,7 +21,7 @@ export interface AuditNarrative {
 
 export interface NarrativeContext {
   supplierId: string;
-  documents: { po: string | null; do: string | null; invoice: string | null };
+  documents: { po: string | null; do: string | null; invoice: string | null } & Partial<Record<'do2' | 'do3' | 'return' | 'credit', string | null>>;
   snapshot: ReconciliationSnapshot;
   findings: InvestigatedFinding[];
 }
@@ -45,6 +45,7 @@ export function narrativeSystemPrompt(language: Language) {
     'Write every amount with the RM prefix exactly as given (for example RM180.00), in every language. Never use another currency symbol or word such as 元, yuan, $ or ringgit. Keep units as given (CTN, BAG, PKT, KG); do not translate them.',
     'Do not say the supplier is at fault or acted dishonestly; describe the difference and what evidence would resolve it.',
     'Do not approve, reject or promise payment.',
+    'documents may also list a second or third delivery order (do2, do3), a return note and a credit note. Delivered quantities add up across delivery orders and returned goods are subtracted. When a finding has creditedByCreditNote, say the credit note covers that much, and ask the supplier about leftToQuery only.',
     'Return raw JSON only, no markdown, in this shape:',
     '{"summary":"2-3 sentences for the finance team","findings":[{"type":"<finding type as given>","productKey":"<product as given>","explanation":"1-2 sentences"}],"supplierMessage":{"subject":"one line","body":"a short message to the supplier asking them to confirm or correct the invoice, referencing the document numbers and the differences"}}',
     'Include one entry in findings for every finding you were given, and no others.',
@@ -63,6 +64,7 @@ export function narrativePrompt(context: NarrativeContext, language: Language = 
       difference: 'RM' + snapshot.netDifference,
       quantityDifference: 'RM' + snapshot.quantityDifferenceTotal,
       priceDifference: 'RM' + snapshot.priceDifferenceTotal,
+      creditNoteTotal: snapshot.creditTotal ? 'RM' + snapshot.creditTotal : undefined,
     },
     findings: context.findings.map((f) => ({
       type: f.type,
@@ -72,6 +74,8 @@ export function narrativePrompt(context: NarrativeContext, language: Language = 
       poUnitPrice: f.poUnitPrice ? 'RM' + f.poUnitPrice : undefined,
       invoiceUnitPrice: f.invoiceUnitPrice ? 'RM' + f.invoiceUnitPrice : undefined,
       unitPriceDifference: unitPriceDifference(f) ? 'RM' + unitPriceDifference(f) : undefined,
+      creditedByCreditNote: f.creditedAmount ? 'RM' + f.creditedAmount : undefined,
+      leftToQuery: f.remainingAmount ? 'RM' + f.remainingAmount : undefined,
       engineDescription: f.description,
       evidence: f.evidence.map((e) => `${e.role.toUpperCase()} line ${e.lineNumber}${e.sourceText ? ': ' + e.sourceText : ''}`),
       investigation: f.investigation.map((step) => step.result),
@@ -100,8 +104,8 @@ export function validateNarrative(raw: unknown, context: NarrativeContext): Audi
   const sourceText = context.findings.flatMap((f) => [f.productKey, f.description, ...f.investigation.map((s) => s.result), ...f.evidence.map((e) => e.sourceText ?? '')]);
   const money = [
     ...allowedNumbers(context.snapshot.payableAmount, context.snapshot.invoiceTotal, context.snapshot.netDifference,
-      context.snapshot.quantityDifferenceTotal, context.snapshot.priceDifferenceTotal,
-      context.findings.map((f) => [f.amount, f.quantityDelta, f.poUnitPrice, f.invoiceUnitPrice, unitPriceDifference(f)])),
+      context.snapshot.quantityDifferenceTotal, context.snapshot.priceDifferenceTotal, context.snapshot.creditTotal,
+      context.findings.map((f) => [f.amount, f.quantityDelta, f.poUnitPrice, f.invoiceUnitPrice, unitPriceDifference(f), f.creditedAmount, f.remainingAmount])),
     ...moneyIn(sourceText),
   ];
   const other = figuresIn(sourceText, Object.values(context.documents).join(' '));

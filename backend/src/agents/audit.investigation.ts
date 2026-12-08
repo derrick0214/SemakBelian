@@ -43,12 +43,13 @@ interface DeliveryRecord {
 export function searchDeliveryRecords(
   productKey: string,
   otherDeliveries: DeliveryRecord[],
+  deliveryOrders = 1,
 ): InvestigationStep {
   const related = otherDeliveries.filter((d) => d.productKey === productKey);
   if (related.length === 0) {
     return {
       tool: 'search_delivery_records()',
-      result: `No additional delivery records found for "${productKey}" in the system. The signed DO in this reconciliation is the only receipt evidence available.`,
+      result: `No additional delivery records found for "${productKey}" in the system. ${deliveryOrders > 1 ? `The ${deliveryOrders} signed DOs in this reconciliation are the only receipt evidence available.` : 'The signed DO in this reconciliation is the only receipt evidence available.'}`,
       inconclusive: true,
     };
   }
@@ -90,7 +91,7 @@ export function investigate(
     let recommendation: string;
 
     if (f.type === 'QUANTITY_OVERBILLING') {
-      const search = searchDeliveryRecords(f.productKey, otherDeliveries);
+      const search = searchDeliveryRecords(f.productKey, otherDeliveries, 1 + (input.do2Lines?.length ? 1 : 0) + (input.do3Lines?.length ? 1 : 0));
       steps.push(search);
       recommendation = search.inconclusive
         ? 'Verify with the supplier whether the remaining units were delivered; request a delivery note or a revised invoice.'

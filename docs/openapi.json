@@ -389,6 +389,26 @@
                     "type": "string",
                     "maxLength": 80,
                     "description": "Required in workspace mode. Optional in demo mode, where it defaults to supplier-a."
+                  },
+                  "do2": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Optional. A second delivery order for the same purchase."
+                  },
+                  "do3": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Optional. A third delivery order."
+                  },
+                  "return": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Optional. A return note: goods sent back after delivery."
+                  },
+                  "credit": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Optional. A supplier credit note against this invoice."
                   }
                 }
               },
@@ -400,6 +420,18 @@
                   "contentType": "application/pdf, image/jpeg, image/png"
                 },
                 "invoice": {
+                  "contentType": "application/pdf, image/jpeg, image/png"
+                },
+                "do2": {
+                  "contentType": "application/pdf, image/jpeg, image/png"
+                },
+                "do3": {
+                  "contentType": "application/pdf, image/jpeg, image/png"
+                },
+                "return": {
+                  "contentType": "application/pdf, image/jpeg, image/png"
+                },
+                "credit": {
                   "contentType": "application/pdf, image/jpeg, image/png"
                 }
               }
@@ -1964,8 +1996,13 @@
         "enum": [
           "po",
           "do",
-          "invoice"
-        ]
+          "invoice",
+          "do2",
+          "do3",
+          "return",
+          "credit"
+        ],
+        "description": "po, do and invoice are in every check. Optional: do2 and do3 for a delivery split over several trips (their quantities add up), return for a return note (its quantities are subtracted from what was delivered), credit for a supplier credit note (its amounts offset the overcharge on the same products)."
       },
       "DocumentLine": {
         "type": "object",
@@ -2078,6 +2115,34 @@
             "items": {
               "$ref": "#/components/schemas/DocumentLine"
             }
+          },
+          "do2Lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLine"
+            },
+            "description": "Present only when the check has this document."
+          },
+          "do3Lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLine"
+            },
+            "description": "Present only when the check has this document."
+          },
+          "returnLines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLine"
+            },
+            "description": "Present only when the check has this document."
+          },
+          "creditLines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLine"
+            },
+            "description": "Present only when the check has this document."
           }
         }
       },
@@ -2205,6 +2270,16 @@
               "explained",
               "hold"
             ]
+          },
+          "creditedAmount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Present when a credit note covers this product: the part of amount it covers (quantity findings first, then price)."
+          },
+          "remainingAmount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "amount \u2212 creditedAmount. A finding with remainingAmount 0.00 needs no explanation to approve."
           }
         }
       },
@@ -2313,6 +2388,16 @@
           "recommendation": {
             "type": "string",
             "description": "Suggested next step for finance. Never an automatic decision."
+          },
+          "creditedAmount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Present when a credit note covers this product: the part of amount it covers (quantity findings first, then price)."
+          },
+          "remainingAmount": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "amount \u2212 creditedAmount. A finding with remainingAmount 0.00 needs no explanation to approve."
           }
         },
         "description": "A Finding plus what the Audit Agent checked."
@@ -2344,7 +2429,7 @@
           "netDifference": {
             "type": "string",
             "pattern": "^-?\\d+(\\.\\d+)?$",
-            "description": "invoiceTotal \u2212 payableAmount."
+            "description": "invoiceTotal \u2212 creditTotal \u2212 payableAmount."
           },
           "quantityDifferenceTotal": {
             "type": "string",
@@ -2387,6 +2472,11 @@
                 }
               }
             }
+          },
+          "creditTotal": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Sum of the credit note lines. Present only when the check has a credit note."
           }
         }
       },
@@ -2473,6 +2563,18 @@
             "$ref": "#/components/schemas/Extraction"
           },
           "invoice": {
+            "$ref": "#/components/schemas/Extraction"
+          },
+          "do2": {
+            "$ref": "#/components/schemas/Extraction"
+          },
+          "do3": {
+            "$ref": "#/components/schemas/Extraction"
+          },
+          "return": {
+            "$ref": "#/components/schemas/Extraction"
+          },
+          "credit": {
             "$ref": "#/components/schemas/Extraction"
           }
         }

@@ -6,6 +6,7 @@ The server applies the numbered `.sql` files in this folder at start-up, in name
 
 - `001_core_schema.sql` — the business tables (implementation-contract.md §3), with notes on where they differ from the first draft.
 - `002_accounts.sql` — personal accounts: users, roles in memberships (admin, finance, branch_manager, with branch codes), sessions, and the user id beside names on reconciliations and reviews.
+- `003_more_documents.sql` — more document roles per check: a second and third delivery order, a return note and a credit note.
 - `legacy/002_workspace_state.sql` — the v1 table (one JSONB snapshot per workspace). It is not applied any more. If an
   existing database has it, the server moves its data into the business tables at start-up
   (`legacy-migration.service.ts`) and renames it to `semak_workspace_state_v1`.

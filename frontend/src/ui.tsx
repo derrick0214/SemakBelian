@@ -39,8 +39,8 @@ export const FINDING_TITLES: Record<string, string> = {
   UNIT_MISMATCH: 'Ordered and billed in different units',
 };
 
-export const ROLE_NAMES: Record<DocumentRole, string> = { po: 'Purchase order', do: 'Delivery order', invoice: 'Supplier invoice' };
-export const ROLE_SHORT: Record<DocumentRole, string> = { po: 'PO', do: 'DO', invoice: 'INV' };
+export const ROLE_NAMES: Record<DocumentRole, string> = { po: 'Purchase order', do: 'Delivery order', invoice: 'Supplier invoice', do2: 'Second delivery order', do3: 'Third delivery order', return: 'Return note', credit: 'Credit note' };
+export const ROLE_SHORT: Record<DocumentRole, string> = { po: 'PO', do: 'DO', invoice: 'INV', do2: 'DO 2', do3: 'DO 3', return: 'Return', credit: 'CN' };
 
 /** Small stacked tabs showing which copies arrived; a missing copy is a dotted outline. */
 export function CopyTabs({ documents }: { documents: DocumentRole[] }) {
