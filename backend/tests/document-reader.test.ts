@@ -75,7 +75,7 @@ beforeEach(() => {
   fakeFile = { originalname: 'test.pdf', mimetype: 'application/pdf', size: 100, buffer: fakePdf() };
 });
 
-import { strictSsl } from '../src/services/postgres-state.service.js';
+import { strictSsl } from '../src/services/database.service.js';
 
 describe('PostgreSQL connection strings', () => {
   it('keeps full certificate checks for sslmode=require and leaves other settings alone', () => {

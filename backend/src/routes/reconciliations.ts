@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import { tenantState } from '../services/tenant-state.service.js';
-import type { Response } from 'express';
+import { workspace } from '../services/workspace.service.js';
+import type { RequestHandler, Response } from 'express';
 import { reconcile, RULE_VERSION } from '../engines/reconciliation.engine.js';
 import { investigate, type InvestigatedFinding } from '../agents/audit.investigation.js';
 import { snapshotToCsv } from '../services/csv-export.service.js';
@@ -26,6 +26,12 @@ import type { AgentType } from '../services/agent-task-log.service.js';
  * record writes carry expectedRevision; a stale revision returns 409 REVISION_CONFLICT.
  */
 const router = Router();
+// Express 4 does not catch errors from async handlers; pass them to the error handler.
+for (const method of ['get', 'post', 'patch'] as const) {
+  const register = router[method].bind(router) as (path: string, ...handlers: RequestHandler[]) => Router;
+  (router as unknown as Record<string, unknown>)[method] = (path: string, ...handlers: RequestHandler[]) => register(path, ...handlers.map((handler) =>
+    ((req, res, next) => { Promise.resolve(handler(req, res, next)).catch(next); }) as RequestHandler));
+}
 type ExtractionSummary = Pick<ExtractionResult, 'documentNumber' | 'poReference' | 'documentDate' | 'missingFields' | 'needsManualReview' | 'source'> & {
   lineCount: number;
   error?: string;
@@ -61,8 +67,7 @@ export interface StoredReconciliation {
 
 const nextId = randomUUID;
 function findReconciliation(id: string) {
-  const records = tenantState().reconciliations;
-  return Object.hasOwn(records, id) ? records[id] : undefined;
+  return workspace().reconciliation(id);
 }
 
 function isoPurchaseDate(value: string | null | undefined) {
@@ -146,12 +151,12 @@ async function extractDocuments(rec: StoredReconciliation) {
 }
 
 // GET /demo-cases — fixed acceptance dataset for the frontend simulator.
-router.get('/demo-cases', (_req, res) => {
+router.get('/demo-cases', async (_req, res) => {
   res.json({ cases: DEMO_CASES.map(({ id, name, expectation }) => ({ id, name, expectation })) });
 });
 
 // POST /demo-cases/:id/reconcile — run the engine on a fixed sample.
-router.post('/demo-cases/:id/reconcile', (req, res) => {
+router.post('/demo-cases/:id/reconcile', async (req, res) => {
   const demo = DEMO_CASES.find((c) => c.id === req.params.id);
   if (!demo) return error(res, 404, 'NOT_FOUND', `Unknown demo case "${req.params.id}"`);
   const snapshot = reconcile(demo.input);
@@ -164,7 +169,7 @@ router.post('/demo-cases/:id/reconcile', (req, res) => {
 });
 
 // POST /reconcile — run the engine on caller-provided structured input.
-router.post('/reconcile', (req, res) => {
+router.post('/reconcile', async (req, res) => {
   const input = req.body as ReconciliationInput;
   if (!input?.poLines || !input?.doLines || !input?.invoiceLines) {
     return error(res, 400, 'VALIDATION_ERROR', 'poLines, doLines and invoiceLines are required');
@@ -189,7 +194,7 @@ router.post('/reconciliations', upload.fields([
   }
 
   const id = nextId();
-  const demo = tenantState().mode === 'demo';
+  const demo = workspace().mode === 'demo';
   const branchId = demo ? 'branch-subang' : req.body?.branchId;
   const supplierId = demo ? 'supplier-a' : req.body?.supplierId;
   if ([branchId, supplierId].some((value) => typeof value !== 'string' || !value.trim() || value.length > 80)) {
@@ -202,25 +207,20 @@ router.post('/reconciliations', upload.fields([
       role, { buffer: file.buffer, mimetype: file.mimetype, originalname: file.originalname },
     ])),
   };
-  tenantState().reconciliations[id] = rec;
+  workspace().add(rec);
   await extractDocuments(rec);
   res.status(202).json({ reconciliationId: id, status: rec.status, revision: rec.revision, ruleVersion: rec.ruleVersion, extraction: rec.extraction, snapshot: rec.snapshot });
 });
 
-router.get('/reconciliations', (_req, res) => {
-  const records = Object.values(tenantState().reconciliations)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 30)
-    .map(({ id, createdAt, status, branchId, supplierId, extraction }) => ({
-      id, createdAt, status, branchId, supplierId, invoiceNumber: extraction.invoice?.documentNumber ?? null,
-    }));
+router.get('/reconciliations', async (_req, res) => {
+  const records = await workspace().recent(30);
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ records });
 });
 
 // GET /reconciliations/:id
-router.get('/reconciliations/:id', (req, res) => {
-  const rec = findReconciliation(req.params.id);
+router.get('/reconciliations/:id', async (req, res) => {
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   res.json({
     id: rec.id,
@@ -244,12 +244,12 @@ router.get('/reconciliations/:id', (req, res) => {
 
 // GET /reconciliations/:id/documents/:role/preview — authorized original file.
 // Files are never served by storage path; role is validated against the record.
-router.get('/reconciliations/:id/documents/:role/preview', (req, res) => {
-  const rec = findReconciliation(req.params.id);
+router.get('/reconciliations/:id/documents/:role/preview', async (req, res) => {
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   const role = req.params.role;
   if (role !== 'po' && role !== 'do' && role !== 'invoice') return error(res, 404, 'NOT_FOUND', 'Unknown document role');
-  const file = rec.files?.[role];
+  const file = (await workspace().loadFiles(rec))[role];
   if (!file) return error(res, 404, 'NOT_FOUND', `No ${req.params.role} document on this record`);
   res.setHeader('Content-Type', file.mimetype);
   res.setHeader('Content-Disposition', `inline; filename="${req.params.role}.${file.mimetype === 'application/pdf' ? 'pdf' : file.mimetype === 'image/png' ? 'png' : 'jpg'}"`);
@@ -260,8 +260,8 @@ router.get('/reconciliations/:id/documents/:role/preview', (req, res) => {
 // PATCH /reconciliations/:id/inputs — correct extraction fields.
 // Original values are never overwritten: every change appends to inputChanges
 // and bumps inputVersion so audit runs reference the exact corrected data.
-router.patch('/reconciliations/:id/inputs', idempotent, (req, res) => {
-  const rec = findReconciliation(req.params.id);
+router.patch('/reconciliations/:id/inputs', idempotent, async (req, res) => {
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'editing')) return;
   if (!rec.input) return error(res, 409, 'NO_VALID_INPUT', 'No extracted input to correct');
@@ -334,8 +334,8 @@ router.patch('/reconciliations/:id/inputs', idempotent, (req, res) => {
 // POST /reconciliations/:id/conversions — finance confirms a packaging
 // conversion (e.g. 1 CTN = 12 BTL). Confirmed conversions let the engine
 // compare lines that were previously flagged UNIT_MISMATCH.
-router.post('/reconciliations/:id/conversions', idempotent, (req, res) => {
-  const rec = findReconciliation(req.params.id);
+router.post('/reconciliations/:id/conversions', idempotent, async (req, res) => {
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'editing')) return;
   if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
@@ -361,7 +361,7 @@ router.post('/reconciliations/:id/conversions', idempotent, (req, res) => {
 // unmatched DO or invoice line is. Read-only for the record: finance applies a suggestion with
 // PATCH /inputs (field productId). Only line names, quantities and units are sent, never prices.
 router.post('/reconciliations/:id/pairing-suggestions', async (req, res) => {
-  const rec = findReconciliation(req.params.id);
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (!rec.input || rec.status === 'extracting' || rec.status === 'failed') {
     return error(res, 409, 'NO_VALID_INPUT', 'Finish document extraction before asking for pairings');
@@ -439,7 +439,7 @@ async function withIlmu(res: Response, agent: AgentType, reconciliationId: strin
 // POST /reconciliations/:id/audit-narrative — Audit Agent drafts an explanation of each finding and
 // a message to the supplier from the current audit run. Draft only: nothing is saved or decided.
 router.post('/reconciliations/:id/audit-narrative', async (req, res) => {
-  const rec = findReconciliation(req.params.id);
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   const lang = language(req.body?.language, res);
   if (!lang) return;
@@ -459,8 +459,8 @@ router.post('/reconciliations/:id/audit-narrative', async (req, res) => {
 });
 
 // POST /reconciliations/:id/reconcile — run audit on current stored input.
-router.post('/reconciliations/:id/reconcile', idempotent, (req, res) => {
-  const rec = findReconciliation(req.params.id);
+router.post('/reconciliations/:id/reconcile', idempotent, async (req, res) => {
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (revisionMismatch(res, rec, req.body?.expectedRevision, false, 'running the audit')) return;
   if (!rec.input || rec.status === 'extracting' || rec.status === 'failed') {
@@ -498,8 +498,8 @@ router.post('/reconciliations/:id/reconcile', idempotent, (req, res) => {
 });
 
 // POST /reconciliations/:id/reviews — finance decision bound to the current audit run.
-router.post('/reconciliations/:id/reviews', idempotent, (req, res) => {
-  const rec = findReconciliation(req.params.id);
+router.post('/reconciliations/:id/reviews', idempotent, async (req, res) => {
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'reviewing')) return;
   if (rec.status !== 'finance_review') return error(res, 409, 'INVALID_STATE', `Cannot review a reconciliation in status "${rec.status}"`);
@@ -549,11 +549,7 @@ router.post('/reconciliations/:id/reviews', idempotent, (req, res) => {
       return error(res, 409, 'PO_REFERENCE_MISMATCH', 'A document references a different purchase order');
     }
     if (receiptConfirmed !== true) return error(res, 409, 'RECEIPT_UNCONFIRMED', 'Confirm the signed delivery order before approval');
-    const alreadyApproved = Object.values(tenantState().reconciliations).some((record) =>
-      record.id !== rec.id && record.status === 'approved' &&
-      record.supplierId.toLowerCase() === rec.supplierId.toLowerCase() &&
-      record.extraction.invoice?.documentNumber === invoice?.documentNumber,
-    );
+    const alreadyApproved = await workspace().invoiceApproved(rec.supplierId, invoice?.documentNumber, rec.id);
     if (alreadyApproved) return error(res, 409, 'DUPLICATE_INVOICE', 'This supplier invoice has already been approved');
   }
 
@@ -568,7 +564,7 @@ router.post('/reconciliations/:id/reviews', idempotent, (req, res) => {
   let intelligenceResult: unknown = null;
   const purchaseDate = isoPurchaseDate(rec.extraction.invoice?.documentDate);
   if (decision === 'approve' && rec.input && purchaseDate) {
-    const { priceHistory } = tenantState();
+    const priceHistory = await workspace().priceHistory();
     const task = startTask('intelligence', rec.id, rec.inputVersion);
     try {
       logTool(task, 'get_verified_price_history()', { approvedObservations: priceHistory.length });
@@ -583,7 +579,7 @@ router.post('/reconciliations/:id/reviews', idempotent, (req, res) => {
           branchId: rec.branchId,
           supplierId: rec.supplierId,
           purchaseDate,
-          isDemo: tenantState().mode === 'demo',
+          isDemo: workspace().mode === 'demo',
         });
         if (!obs) continue;
         // Dedupe: same approved invoice line recorded once (contract §3).
@@ -614,13 +610,13 @@ router.post('/reconciliations/:id/reviews', idempotent, (req, res) => {
 });
 
 // GET /agents/runs — Agent Activity Centre execution log (blueprint §9.3).
-router.get('/agents/runs', (req, res) => {
-  res.json({ runs: listTasks(req.query.reconciliationId as string | undefined) });
+router.get('/agents/runs', async (req, res) => {
+  res.json({ runs: await listTasks(req.query.reconciliationId as string | undefined) });
 });
 
 // GET /intelligence/price-history — approved price observations + comparisons.
-router.get('/intelligence/price-history', (_req, res) => {
-  const { priceHistory } = tenantState();
+router.get('/intelligence/price-history', async (_req, res) => {
+  const priceHistory = await workspace().priceHistory();
   const latest = priceHistory.reduce<PriceObservation | null>((acc, o) => {
     if (!acc || o.purchaseDate > acc.purchaseDate) return o;
     return acc;
@@ -634,7 +630,7 @@ router.get('/intelligence/price-history', (_req, res) => {
 router.post('/intelligence/insights', async (req, res) => {
   const lang = language(req.body?.language, res);
   if (!lang) return;
-  const facts = priceFacts(tenantState().priceHistory);
+  const facts = priceFacts(await workspace().priceHistory());
   if (facts.length === 0) return res.json({ language: lang, model: null, facts, insights: null, reason: 'No approved prices yet. Approve an invoice first.' });
   await withIlmu(res, 'intelligence', null, null, 'write_price_insights()', async (config) => {
     const reply = await askValidated(config, insightsSystemPrompt(lang), insightsPrompt(facts), (data) => validateInsights(data, facts));
@@ -645,8 +641,8 @@ router.post('/intelligence/insights', async (req, res) => {
 
 // GET /reconciliations/:id/export — CSV of the audited snapshot + decisions.
 // Export implies a completed audit run; a raw upload is not an audit result.
-router.get('/reconciliations/:id/export', (req, res) => {
-  const rec = findReconciliation(req.params.id);
+router.get('/reconciliations/:id/export', async (req, res) => {
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (!rec.auditRunId) return error(res, 409, 'NO_SNAPSHOT', 'Nothing to export yet — run the audit first');
   if (!rec.snapshot) return error(res, 409, 'NO_SNAPSHOT', 'Nothing to export yet — run the audit first');
@@ -658,10 +654,11 @@ router.get('/reconciliations/:id/export', (req, res) => {
 
 // POST /reconciliations/:id/retry — recover a failed record, keeping valid inputs.
 router.post('/reconciliations/:id/retry', idempotent, async (req, res) => {
-  const rec = findReconciliation(req.params.id);
+  const rec = await findReconciliation(req.params.id);
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'retrying')) return;
   if (rec.status !== 'failed') return error(res, 409, 'INVALID_STATE', 'Only failed reconciliations can be retried');
+  await workspace().loadFiles(rec);
   rec.status = 'extracting';
   rec.revision += 1;
   await extractDocuments(rec);

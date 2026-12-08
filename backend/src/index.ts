@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import reconciliationsRouter from './routes/reconciliations.js';
-import { bindTenant, demoRepository } from './services/tenant-state.service.js';
-import { postgresRepository } from './services/postgres-state.service.js';
+import { migrate, openDatabase } from './services/database.service.js';
+import { migrateLegacyState } from './services/legacy-migration.service.js';
+import { bindWorkspace, insertPrice, organisation } from './services/workspace.service.js';
 import { cookieName, workspaceAccess } from './services/workspace-access.service.js';
 import { ilmuConfig } from './services/ilmu.service.js';
 
@@ -25,7 +26,25 @@ const databaseUrl = process.env.DATABASE_URL?.trim();
 const databaseDirectory = process.env.PGLITE_DIR?.trim();
 const persistent = Boolean(databaseUrl || databaseDirectory);
 const identify = persistent ? workspaceAccess(process.env.SEMAK_TENANTS) : () => 'demo';
-const postgres = persistent ? await postgresRepository(databaseUrl, databaseDirectory) : undefined;
+// Demo mode runs on an in-memory database, so every mode uses the same SQL storage.
+const database = await openDatabase(databaseUrl, databaseDirectory);
+try {
+  const applied = await migrate(database);
+  if (applied.length) console.log('Applied database migrations: ' + applied.join(', '));
+  for (const line of await migrateLegacyState(database)) console.log('Moved v1 workspace data to the business tables: ' + line);
+  if (!persistent) {
+    // The demo workspace starts with one approved price, so the price comparison has a baseline.
+    const orgId = await organisation(database, 'demo', true);
+    await database.transaction((sql) => insertPrice(sql, orgId, {
+      observationId: '00000000-0000-4000-8000-00000000d001', sourceLineId: 'seed-line-1', branchId: 'branch-subang', supplierId: 'supplier-a',
+      productKey: 'Cooking Oil 5L', unit: 'CTN', currency: 'MYR', pricingBasis: 'standard', quantity: '20', unitPrice: '40.00',
+      purchaseDate: '2026-11-01', isDemo: true,
+    }, null));
+  }
+} catch (error) {
+  await database.close().catch(() => undefined);
+  throw error;
+}
 /** Which AI features the browser may show. All need ILMU_API_KEY; vision can be turned off on its own. */
 function aiFeatures() {
   const config = ilmuConfig();
@@ -50,7 +69,7 @@ app.post('/api/v1/session', (req, res) => {
 app.delete('/api/v1/session', (_req, res) => {
   res.clearCookie(cookieName, cookieOptions).status(204).end();
 });
-app.use('/api/v1', bindTenant(postgres ?? demoRepository(), identify), reconciliationsRouter);
+app.use('/api/v1', bindWorkspace(database, identify, !persistent), reconciliationsRouter);
 
 app.use('/api/v1', (_req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint', requestId: res.locals.requestId } });
@@ -77,9 +96,9 @@ const server = app.listen(port, host, () => {
   const address = server.address();
   console.log(`SemakBelian backend listening on ${host}:${typeof address === 'object' && address ? address.port : port}`);
 });
-if (postgres) {
+{
   const shutdown = () => server.close(() => {
-    void postgres.close().catch((error) => { console.error(error); process.exitCode = 1; });
+    void database.close().catch((error) => { console.error(error); process.exitCode = 1; });
   });
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);

@@ -76,6 +76,7 @@ BASE_URL=... TOKEN_A=... TOKEN_B=... node backend/demo-data/verify-deployment.mj
 
 ## 5. 已知限制
 
-- 每家企业的全部数据（含原始 PDF）存在一行 JSONB 里，每次写入整行读写。测试阶段没问题，单据多了会变慢。
-- 同一家企业两人同时写入，后提交的一方会收到 `409 STATE_CONFLICT`，刷新后重试即可。
-- 没有个人账号和角色，令牌按企业共享；原件没有放在私有对象存储里。接收真实单据之前要先完成这两项。
+- 数据存在正式业务表里（`backend/database/migrations/001_core_schema.sql`），应用启动时自动建表。旧版的 JSONB 快照会在第一次启动时自动搬进新表，旧表改名为 `semak_workspace_state_v1` 保留。
+- 两人同时修改**同一条**核对记录，后提交的一方会收到 `409 STATE_CONFLICT`，刷新后重试即可；改不同的记录互不影响。
+- 原始 PDF 暂时存在 PostgreSQL 的 `document_files` 表里。Neon 免费版每个项目 1 GB，测试够用；接收真实单据前改用私有对象存储。
+- 没有个人账号和角色，令牌按企业共享；审批人、修改人按填写的名字记录。接收真实单据之前要先完成个人账号。

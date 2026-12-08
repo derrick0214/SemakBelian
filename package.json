@@ -12,12 +12,13 @@
     "frontend": "npm run dev --workspace frontend",
     "test": "npm run test --workspace backend",
     "build": "npm run build --workspace backend && npm run build --workspace frontend",
-    "verify": "npm run verify:contract && npm run verify:persistence && npm run verify:release",
+    "verify": "npm run verify:contract && npm run verify:persistence && npm run verify:migration && npm run verify:release",
     "verify:contract": "node backend/demo-data/verify-contract.mjs",
     "verify:persistence": "node backend/demo-data/verify-persistence.mjs",
     "verify:release": "node backend/demo-data/verify-release.mjs",
     "verify:postgres": "node backend/demo-data/verify-postgres.mjs",
-    "verify:ilmu": "node backend/demo-data/verify-ilmu.mjs"
+    "verify:ilmu": "node backend/demo-data/verify-ilmu.mjs",
+    "verify:migration": "node backend/demo-data/verify-migration.mjs"
   },
   "dependencies": {
     "@neon/config": "^1.14.18",

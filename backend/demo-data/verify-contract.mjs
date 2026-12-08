@@ -1,7 +1,8 @@
 // Contract check: every route is documented in docs/openapi.json, and every response the
 // server actually sends (status, error code, body shape) matches that document.
 // Usage (after `npm run build`): node backend/demo-data/verify-contract.mjs
-// It starts its own server in workspace mode on a temporary local PGlite database.
+// It starts its own server in workspace mode on a temporary local PGlite database, or on DATABASE_URL
+// (an empty PostgreSQL database) to exercise real concurrent connections.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -95,7 +96,7 @@ const [A, B, C] = tenants;
 const directory = await mkdtemp(join(tmpdir(), 'semak-contract-'));
 const server = spawn(process.execPath, ['dist/backend/src/index.js'], {
   cwd: backend, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, DATABASE_URL: '', PGLITE_DIR: directory, PORT: '0', HOST: '127.0.0.1', NODE_ENV: 'test', OCR_ENABLED: '0', SEMAK_TENANTS: JSON.stringify(tenants),
+  env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? '', PGLITE_DIR: process.env.DATABASE_URL ? '' : directory, PORT: '0', HOST: '127.0.0.1', NODE_ENV: 'test', OCR_ENABLED: '0', SEMAK_TENANTS: JSON.stringify(tenants),
     ILMU_API_KEY: 'sk-contract-test', ILMU_BASE_URL: `http://127.0.0.1:${ilmu.address().port}/v1`, ILMU_MODEL: 'ilmu-mini-v3.3', ILMU_TIMEOUT_MS: '5000', NODE_USE_ENV_PROXY: '' },
 });
 server.stderr.on('data', (chunk) => process.stderr.write(chunk));
@@ -464,11 +465,28 @@ try {
   ilmuMode = 'pairs';
   pass('ILMU vision: 3 PNG scans transcribed (markdown and pipes cleaned), parsed to 9 lines, RM180 reproduced, flagged for review; ILMU down → failed record kept for retry');
 
+  // Concurrency across records: different records never block each other; one invoice is approved once.
+  const twin = async (number) => {
+    const made = (await call('POST', '/reconciliations', { tenant: A, form: uploadForm({ clean: true, invoiceNumber: number }), expect: 202 })).data;
+    const audited = (await call('POST', '/reconciliations/' + made.reconciliationId + '/reconcile', { tenant: A, expect: 200 })).data;
+    return { path: '/reconciliations/' + made.reconciliationId, audited };
+  };
+  const [left, right] = [await twin('INV-1006'), await twin('INV-1007')];
+  const edits = await Promise.all([left, right].map(({ path, audited }) => call('PATCH', path + '/inputs', { tenant: A,
+    body: { expectedRevision: audited.revision, changedBy: 'fin', changes: [{ role: 'po', lineNumber: 1, field: 'rawName', value: 'Cooking Oil 5L' }] } })));
+  assert.deepEqual(edits.map((r) => r.status), [200, 200], 'edits to two different records at the same moment both succeed');
+  const [first, second] = [await twin('INV-1008'), await twin('INV-1008')];
+  const racing = await Promise.all([first, second].map(({ path, audited }) => call('POST', path + '/reviews', { tenant: A, body: {
+    expectedRevision: audited.revision, auditRunId: audited.auditRunId, decision: 'approve', reviewedBy: 'fin', receiptConfirmed: true, findingDecisions: [] } })));
+  assert.deepEqual(racing.map((r) => r.status).sort(), [200, 409], JSON.stringify(racing.map((r) => r.data)));
+  assert.equal(racing.find((r) => r.status === 409).data.error.code, 'DUPLICATE_INVOICE');
+  pass('two records edited at once both save; two approvals of one invoice at once → exactly one approved, the other DUPLICATE_INVOICE');
+
   // Logs and prices
   assert.ok((await call('GET', '/agents/runs', { tenant: A, expect: 200 })).data.runs.length > 0);
   assert.ok((await call('GET', '/agents/runs?reconciliationId=' + clean.reconciliationId, { tenant: A, expect: 200 })).data.runs.every((run) => run.reconciliationId === clean.reconciliationId));
   const prices = (await call('GET', '/intelligence/price-history', { tenant: A, expect: 200 })).data;
-  assert.equal(prices.observations.length, 3);
+  assert.equal(prices.observations.length, 6, 'INV-1002 and the winning INV-1008 approval, 3 lines each');
   await call('GET', '/no-such-endpoint', { tenant: A, expect: 404, code: 'NOT_FOUND' });
   pass('agent runs, price history, unknown endpoint');
 

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { tenantState } from './tenant-state.service.js';
+import { workspace } from './workspace.service.js';
 
 /**
- * Agent task log (blueprint §8.3, §9.3). Records each agent run's tool calls
- * with status so the Activity Centre can show verifiable execution logs.
- * In-memory for V1; agent_tasks / agent_tool_events tables mirror this shape.
+ * Agent task log (blueprint §8.3, §9.3). Records each agent run's tool calls with status so the
+ * Activity Centre can show verifiable execution logs. Stored in agent_tasks and agent_tool_events
+ * when the request's changes are saved; the attempt number is counted then.
  */
 
 export type AgentType = 'document' | 'audit' | 'intelligence';
@@ -31,21 +31,18 @@ export interface AgentTask {
   completedAt?: string;
 }
 
-
 export function startTask(taskType: AgentType, reconciliationId: string | null, inputVersion: number | null): AgentTask {
-  const { tasks } = tenantState();
-  const attempt = tasks.filter((t) => t.reconciliationId === reconciliationId && t.taskType === taskType).length + 1;
   const task: AgentTask = {
     taskId: randomUUID(),
     taskType,
     reconciliationId,
     inputVersion,
-    attempt,
+    attempt: 0, // counted when saved
     status: 'running',
     toolEvents: [],
     createdAt: new Date().toISOString(),
   };
-  tasks.push(task);
+  workspace().addTask(task);
   return task;
 }
 
@@ -59,7 +56,6 @@ export function finishTask(task: AgentTask, status: 'completed' | 'failed', erro
   task.completedAt = new Date().toISOString();
 }
 
-export function listTasks(reconciliationId?: string): AgentTask[] {
-  const { tasks } = tenantState();
-  return reconciliationId ? tasks.filter((t) => t.reconciliationId === reconciliationId) : [...tasks].reverse();
+export function listTasks(reconciliationId?: string): Promise<AgentTask[]> {
+  return workspace().tasks(reconciliationId);
 }

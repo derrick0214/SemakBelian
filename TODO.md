@@ -18,7 +18,7 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 | 命令 | 覆盖内容 |
 |---|---|
 | `npm test` | 53 项后端单元测试 |
-| `npm run verify` | 接口契约（22 个接口、并发、幂等、错单号拦截、模拟 ILMU 的识图、配对、异常说明和采购分析）、本地 PGlite 持久化、release 冒烟 |
+| `npm run verify` | 接口契约（22 个接口、同记录与跨记录并发、同时批准、幂等、错单号拦截、模拟 ILMU 的四项 AI 功能）、本地 PGlite 持久化、旧数据搬迁、release 冒烟 |
 | `npm run verify:postgres` | 对 `DATABASE_URL` 指向的 PostgreSQL 跑两家企业的完整流程和重启恢复 |
 | `npm run verify:ilmu` | 用真实 `ILMU_API_KEY` 跑四项 AI 功能：马来文发票配对恢复 RM180、马来文异常说明、采购分析、扫描件识图恢复 RM180 |
 | `node backend/demo-data/verify-deployment.mjs` | 对部署后的 URL 跑两家企业验收，重启后加 `--after-restart` |
@@ -29,13 +29,16 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 
 - [x] 补齐 React/Vite 前端、Node.js/TypeScript 后端、环境变量模板和本地启动说明。
 - [x] 编译后端 TypeScript，构建前端生产包，并验证编译后的服务器能提供网页和 API。
-- [x] 补齐 PostgreSQL 迁移文件，包含企业、分店、单据、异常、复核和价格记录表。
+- [x] 补齐 PostgreSQL 迁移文件，包含企业、分店、单据、异常、复核和价格记录表。`001_core_schema.sql` 已改为可执行版本（原稿含无效 SQL，从未运行），应用启动时自动执行，记录在 `schema_migrations`。
 - [x] 在本地磁盘版 PostgreSQL 引擎验证记录、原件、审批、价格和日志能跨重启保存。
-- [ ] 在目标 PostgreSQL 实例验证连接、迁移和备份。将候选版的分企业 JSONB 快照迁移至正式业务表。
-  - 已在独立 PostgreSQL 16 服务器（非 PGlite）上通过 `npm run verify:postgres`：两家虚构企业，RM180 差额、搁置、CSV、批准、重复发票拦截、价格历史；应用重启和数据库重启后原件、审批、CSV、价格均可恢复，互相访问返回 404。数据库断线后应用自动重连（此前会导致进程退出）。
+- [x] 将候选版的分企业 JSONB 快照迁移至正式业务表。
+  - 所有模式（演示模式改为内存数据库）都存入 22 张业务表：核对记录、单据和原件、商品行、证据、修改历史、单位换算、核对运行和异常、复核和逐项结论、已批准发票、价格、Agent 日志、幂等记录，均带 `org_id`。每个请求只读取用到的记录，在一个事务里写回，并按单条记录的版本检查冲突：改不同记录互不影响；同一发票同时批准由唯一键保证只成功一次（PostgreSQL 16 实测）。
+  - 旧版 JSONB 数据在首次启动时自动搬入新表，旧表改名 `semak_workspace_state_v1` 保留。`npm run verify:migration` 用旧版真实数据（`fixtures/v1-workspace-state.json`）验证：每条记录、原件、CSV、列表、价格和 Agent 日志与旧版返回逐字节一致；搬迁后重复发票仍被拦截、旧幂等键仍有效；再次启动不重复搬迁。PGlite 和 PostgreSQL 16 均通过。
+  - 设计取舍：暂无个人账号，审批人等按文字记录；原件存在 `document_files`（bytea），待改为私有对象存储；商品表已建但核对仍按商品名配对。
+- [ ] 在目标 PostgreSQL 实例验证连接、迁移和备份。
   - 团队目标库：Neon 项目 `divine-bonus-13681743`（新加坡区域，PostgreSQL 18.7，分支 `production`），用 `neon init` 链接，连接字符串在本地 `.env.local`（不进仓库），后端启动脚本会读取。
-  - 2026-12-08 在 Neon 上通过 `verify:postgres`（13 项，从 Windows PowerShell 运行）：两家虚构企业 RM180 差额、搁置、CSV、批准、重复发票拦截、价格历史；应用重启后原件、审批、CSV、价格、日志均恢复，互访返回 404。连接和自动建表（`semak_workspace_state`）在目标实例上确认可用。`sslmode=require` 改写为 `verify-full`，保持证书校验并去掉 pg 的警告。
-  - 仍待完成：备份与恢复演练、迁移至正式业务表。
+  - 2026-12-08 在 Neon 上通过 `verify:postgres`（13 项，旧 JSONB 存储），连接和自动建表确认可用。`sslmode=require` 改写为 `verify-full`，保持证书校验并去掉 pg 的警告。
+  - 仍待完成：在 Neon 上用业务表版本重跑 `verify:postgres`（首次启动会自动建 22 张表）；备份与恢复演练。
 - [x] 准备固定的正常交易、数量差、单价差、缺签收和单位不一致样例，保留三份虚构采购 PDF。
 - [x] 验证三单核对及 MYR 十进制计算。实测有差异的一行是 RM720 参考金额，整张三行样例的参考金额是 RM980。RM180 差额拆成数量差和单价差各 RM90。
 

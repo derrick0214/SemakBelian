@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
 
-// Same sslmode handling as the app (postgres-state.service.ts strictSsl).
+// Same sslmode handling as the app (database.service.ts strictSsl).
 const databaseUrl = process.env.DATABASE_URL?.trim().replace(/([?&]sslmode=)(prefer|require|verify-ca)(?=&|$)/i, '$1verify-full');
 if (!databaseUrl) throw new Error('Set DATABASE_URL to the PostgreSQL server under test');
 
@@ -86,6 +86,13 @@ async function assertDenied(base, path, tenant) {
   for (const [suffix, options] of [['', {}], ['/documents/po/preview', {}], ['/documents/invoice/preview', {}],
     ['/export', {}], ['/reconcile', post({})], ['/reviews', post({})]]) {
     assert.equal((await send(base, path + suffix, tenant, options)).status, 404, 'cross-workspace ' + path + suffix);
+  }
+}
+/** Deletes the two synthetic workspaces from the business tables, children before parents. */
+async function removeWorkspaces(client, keys) {
+  const orgs = (await client.query('select org_id from organizations where org_key = any($1)', [keys])).rows.map((r) => r.org_id);
+  for (const table of ['idempotency_records', 'agent_tasks', 'price_observations', 'approved_invoice_keys', 'reconciliations', 'branches', 'suppliers', 'organizations']) {
+    await client.query(`delete from ${table} where org_id = any($1::uuid[])`, [orgs]);
   }
 }
 const steps = [];
@@ -185,14 +192,24 @@ try {
   const check = new pg.Client({ connectionString: databaseUrl });
   await check.connect();
   const { rows } = await check.query(
-    'select tenant_id, revision, pg_column_size(state) as bytes from semak_workspace_state where tenant_id = any($1) order by tenant_id',
+    `select o.org_key,
+       (select count(*)::int from reconciliations r where r.org_id = o.org_id) reconciliations,
+       (select count(*)::int from documents d join document_files f using (document_id) where d.org_id = o.org_id) files,
+       (select count(*)::int from audit_runs a where a.org_id = o.org_id) audit_runs,
+       (select count(*)::int from finance_reviews v where v.org_id = o.org_id) reviews,
+       (select count(*)::int from approved_invoice_keys k where k.org_id = o.org_id) approved_invoices,
+       (select count(*)::int from price_observations p where p.org_id = o.org_id) prices
+     from organizations o where o.org_key = any($1) order by o.org_key`,
     [[tenants.a.id, tenants.b.id]]);
   assert.equal(rows.length, 2);
-  console.log('  rows ' + rows.map((r) => `${r.tenant_id} rev ${r.revision} ${Math.round(r.bytes / 1024)} KiB`).join(', '));
-  pass('PostgreSQL holds one versioned snapshot row per workspace');
-  if (!process.env.KEEP_VERIFY_DATA) {
-    await check.query('delete from semak_workspace_state where tenant_id = any($1)', [[tenants.a.id, tenants.b.id]]);
-  }
+  // A: held sample (audited twice: refused approval, then hold), approved clean invoice, refused duplicate. B: one approval.
+  assert.deepEqual(rows.map(({ org_key: _key, ...counts }) => counts), [
+    { reconciliations: 3, files: 9, audit_runs: 4, reviews: 2, approved_invoices: 1, prices: 3 },
+    { reconciliations: 1, files: 3, audit_runs: 1, reviews: 1, approved_invoices: 1, prices: 3 },
+  ]);
+  console.log('  rows ' + rows.map((r) => `${r.org_key}: ${r.reconciliations} reconciliations, ${r.files} files, ${r.reviews} reviews, ${r.prices} prices`).join('; '));
+  pass('PostgreSQL holds the records in the business tables, with each review kept against its audit run');
+  if (!process.env.KEEP_VERIFY_DATA) await removeWorkspaces(check, [tenants.a.id, tenants.b.id]);
   await check.end();
   console.log(`PostgreSQL verification passed (${steps.length} checks).`);
 } finally {
