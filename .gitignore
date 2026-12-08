@@ -18,3 +18,4 @@ Thumbs.db
 
 # local check output
 .semak-deployment-check.json
+.neon

@@ -4,6 +4,18 @@
 
 ## 1. 准备数据库
 
+团队测试库已建在 Neon（项目 `divine-bonus-13681743`，区域 AWS Asia Pacific (Singapore)，分支 `production`）。仓库里的 `neon.ts` 记录这个项目的设置。
+
+在自己电脑上取连接字符串（写入根目录 `.env.local`，已被 git 忽略，后端启动时会读取）：
+
+```sh
+npm i -g neon@latest
+neon login
+neon init -y --org-id org-icy-hill-38039172 --project-id divine-bonus-13681743
+```
+
+`.env.local` 里有 `DATABASE_URL`（经连接池）和 `DATABASE_URL_UNPOOLED`（直连）。应用和 Render 用 `DATABASE_URL`；`pg_dump` 备份用 `DATABASE_URL_UNPOOLED`。持久化模式还需要在 `backend/.env` 里设 `SEMAK_TENANTS`，否则启动时会提示。
+
 建一个独立 PostgreSQL 14 及以上的库（Render PostgreSQL、Neon、Supabase 均可）。应用启动时自动创建 `semak_workspace_state` 表，不需要手动跑迁移。
 
 托管数据库的连接串末尾通常要加 `?sslmode=require`。

@@ -18,5 +18,9 @@
     "verify:release": "node backend/demo-data/verify-release.mjs",
     "verify:postgres": "node backend/demo-data/verify-postgres.mjs",
     "verify:ilmu": "node backend/demo-data/verify-ilmu.mjs"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.18",
+    "@neon/env": "^2.1.21"
   }
 }
