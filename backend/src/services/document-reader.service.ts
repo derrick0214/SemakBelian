@@ -113,11 +113,28 @@ export function missingFields(result: Omit<ExtractionResult, 'missingFields' | '
   return missing;
 }
 
-export async function extractFromBuffer(
+/**
+ * Reading a document can render PDF pages and start an OCR engine, which takes 100–300 MB for a
+ * moment. Documents are read one at a time across all requests, so two people uploading scans at
+ * once queue instead of doubling the peak (a 512 MB server stays within its limit).
+ */
+let reading: Promise<unknown> = Promise.resolve();
+export function extractFromBuffer(
   buffer: Buffer,
   role: DocumentRole,
   mime = 'application/pdf',
   readImageText: ImageReader | undefined = imageReader(),
+): Promise<ExtractionResult> {
+  const turn = reading.then(() => readDocument(buffer, role, mime, readImageText));
+  reading = turn.catch(() => undefined);
+  return turn;
+}
+
+async function readDocument(
+  buffer: Buffer,
+  role: DocumentRole,
+  mime: string,
+  readImageText: ImageReader | undefined,
 ): Promise<ExtractionResult> {
   let pages: Array<{ num: number; text: string }> = [];
   let source: ExtractionResult['source'] = 'manual_review';

@@ -1,4 +1,6 @@
-# Same-origin frontend and API. Team test environment for synthetic and anonymised documents only.
+# Same-origin frontend and API. Public demo for synthetic documents only (see SEMAK_DEMO).
+# Needs DATABASE_URL: without it the app uses an in-memory database that needs about 800 MiB at start,
+# more than a 512 MiB instance has.
 # Steps and checks: docs/deployment.md
 services:
   - type: web
@@ -9,7 +11,11 @@ services:
       # PostgreSQL connection string. Managed providers usually need ?sslmode=require at the end.
       - key: DATABASE_URL
         sync: false
-      # JSON array of workspaces: [{"id":"cafe-a","token":"<32+ random characters>"}, ...]
+      # 1: a public demo on the database above, no sign-in, emptied and refilled with samples daily at 03:00 MYT.
+      # 0: workspaces with sign-in; then set SEMAK_TENANTS.
+      - key: SEMAK_DEMO
+        value: "1"
+      # Only when SEMAK_DEMO is 0. JSON array of workspaces: [{"id":"cafe-a","token":"<32+ random characters>"}, ...]
       - key: SEMAK_TENANTS
         sync: false
       # Render runs behind a proxy: count failed sign-ins by the visitor's address, not the proxy's.

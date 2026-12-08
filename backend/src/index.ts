@@ -7,7 +7,8 @@ import { resolve } from 'node:path';
 import reconciliationsRouter from './routes/reconciliations.js';
 import { migrate, openDatabase } from './services/database.service.js';
 import { migrateLegacyState } from './services/legacy-migration.service.js';
-import { bindWorkspace, insertPrice, organisation } from './services/workspace.service.js';
+import { bindWorkspace } from './services/workspace.service.js';
+import { demoIsEmpty, demoResetDue, emptyDemo, seedBaselinePrice, seedSamples } from './services/demo.service.js';
 import { access } from './services/accounts.service.js';
 import { peopleRoutes, sessionRoutes } from './routes/accounts.js';
 import { ilmuConfig } from './services/ilmu.service.js';
@@ -27,22 +28,19 @@ app.get('/api/v1/health', (_req, res) => {
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const databaseDirectory = process.env.PGLITE_DIR?.trim();
 const persistent = Boolean(databaseUrl || databaseDirectory);
-// Demo mode runs on an in-memory database, so every mode uses the same SQL storage.
+// Demo mode: no sign-in, one shared demo workspace. Without a database setting it runs on an
+// in-memory database; SEMAK_DEMO=1 runs it on the configured database instead, which needs far
+// less memory than the in-memory engine and keeps the demo across restarts (reset daily, demo.service.ts).
+const demoOnDatabase = persistent && process.env.SEMAK_DEMO === '1';
+const demo = !persistent || demoOnDatabase;
 const database = await openDatabase(databaseUrl, databaseDirectory);
-const auth = access(database, persistent, process.env.SEMAK_TENANTS);
+const auth = access(database, !demo, process.env.SEMAK_TENANTS);
 try {
   const applied = await migrate(database);
   if (applied.length) console.log('Applied database migrations: ' + applied.join(', '));
   for (const line of await migrateLegacyState(database)) console.log('Moved v1 workspace data to the business tables: ' + line);
-  if (!persistent) {
-    // The demo workspace starts with one approved price, so the price comparison has a baseline.
-    const orgId = await organisation(database, 'demo', true);
-    await database.transaction((sql) => insertPrice(sql, orgId, {
-      observationId: '00000000-0000-4000-8000-00000000d001', sourceLineId: 'seed-line-1', branchId: 'branch-subang', supplierId: 'supplier-a',
-      productKey: 'Cooking Oil 5L', unit: 'CTN', currency: 'MYR', pricingBasis: 'standard', quantity: '20', unitPrice: '40.00',
-      purchaseDate: '2026-11-01', isDemo: true,
-    }, null));
-  }
+  // The demo workspace starts with one approved price, so the price comparison has a baseline.
+  if (demo) await seedBaselinePrice(database);
 } catch (error) {
   await database.close().catch(() => undefined);
   throw error;
@@ -53,8 +51,8 @@ function aiFeatures() {
   return { aiPairing: Boolean(config), aiNarrative: Boolean(config), aiInsights: Boolean(config), aiVision: Boolean(config?.visionModel) };
 }
 app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false);
-app.use('/api/v1', sessionRoutes(database, auth, persistent, aiFeatures));
-app.use('/api/v1', bindWorkspace(database, auth.identify, !persistent), peopleRoutes(database), reconciliationsRouter);
+app.use('/api/v1', sessionRoutes(database, auth, !demo, aiFeatures));
+app.use('/api/v1', bindWorkspace(database, auth.identify, demo), peopleRoutes(database), reconciliationsRouter);
 
 app.use('/api/v1', (_req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint', requestId: res.locals.requestId } });
@@ -98,8 +96,34 @@ const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST || '127.0.0.1';
 const server = app.listen(port, host, () => {
   const address = server.address();
-  console.log(`SemakBelian backend listening on ${host}:${typeof address === 'object' && address ? address.port : port}`);
+  const bound = typeof address === 'object' && address ? address.port : port;
+  console.log(`SemakBelian backend listening on ${host}:${bound}`);
+  if (demoOnDatabase) startDemoUpkeep(`http://127.0.0.1:${bound}/api/v1`);
 });
+
+/** Empties and refills the demo workspace after 03:00 Malaysia time each day, and fills it when it is empty. */
+function startDemoUpkeep(base: string) {
+  let busy = false;
+  const check = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const due = await demoResetDue(database);
+      if (due) await emptyDemo(database);
+      if (due || await demoIsEmpty(database)) {
+        await seedBaselinePrice(database);
+        await seedSamples(base);
+        console.log(due ? 'Reset the demo workspace and added the sample checks' : 'Added the sample checks to the empty demo workspace');
+      }
+    } catch (error) {
+      console.error('Demo workspace upkeep failed:', (error as Error).message);
+    } finally {
+      busy = false;
+    }
+  };
+  void check();
+  setInterval(() => void check(), 10 * 60 * 1000).unref();
+}
 {
   const shutdown = () => server.close(() => {
     void database.close().catch((error) => { console.error(error); process.exitCode = 1; });

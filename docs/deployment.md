@@ -55,10 +55,31 @@ ILMU_API_KEY=sk-... npm run verify:ilmu
 ## 3. 部署到 Render
 
 1. Render 控制台 → New → Blueprint，选这个仓库的 `main` 分支。`render.yaml` 已声明 Docker 构建和健康检查。
-2. 按提示填 `DATABASE_URL`、`SEMAK_TENANTS`，需要 AI 时再填 `ILMU_API_KEY`。
-3. 等健康检查 `/api/v1/health` 变绿。
+2. 按提示填 `DATABASE_URL`；需要 AI 时再填 `ILMU_API_KEY`。
+3. 选模式：`SEMAK_DEMO=1`（`render.yaml` 的默认）是公开演示，不用登录；`SEMAK_DEMO=0` 是团队测试，要登录，同时填 `SEMAK_TENANTS`。
+4. 等健康检查 `/api/v1/health` 变绿。
 
-部署后打开 URL 应该看到登录页。如果直接进了工作台，说明没读到 `DATABASE_URL`，正在内存演示模式运行，重启后数据会丢。
+**一定要填 `DATABASE_URL`。** 没填时应用改用内存数据库（PGlite），启动峰值约 800 MiB，512 MiB 的实例一启动就被系统杀掉（2026-12-08 在 Render 上发生过，本地用 512 MiB 上限复现）。连独立 PostgreSQL 后启动约 125 MiB。
+
+### 公开演示（`SEMAK_DEMO=1`）
+
+- 打开网址直接进入演示工作区，不用登录；企业令牌在这个模式下不能用。也可以在 People 里建账号试登录。
+- 演示工作区为空时，服务器自动放入三张示例核对：RM180 待决定、分两次送货加退货和 credit note 已批准、另一分店较低价已批准。
+- 每天马来西亚时间凌晨 3 点后，演示工作区被清空并重新放入示例（重置时间记在 `app_state`，重启不会重复清空）。同一数据库里的其他企业不受影响。
+- 访客上传的东西所有人都看得到，到第二天才清掉。页面写着只用合成样本，不要上传真实单据。
+- 检查：`DATABASE_URL=<空的测试库> node backend/demo-data/verify-demo-database.mjs`。
+
+### 内存（512 MiB 实例实测，`SEMAK_DEMO=1` 连 PostgreSQL 16）
+
+| 时刻 | 峰值 |
+|---|---|
+| 启动 | 125 MiB |
+| OCR 一张手机照片 | 271 MiB |
+| 连续 OCR 三份扫描件，再两人同时传扫描件、三人同时传照片 | 385 MiB（控制组峰值 335 MiB，未碰到上限） |
+
+两个设置让它稳定在 512 MiB 以内：读单据（PDF 渲染和 OCR）全局一次一个，后来的排队；镜像设 `MALLOC_ARENA_MAX=2`，否则每次 OCR 后常驻内存上涨，同样测试会顶到 512 MiB。
+
+部署后（`SEMAK_DEMO=0`）打开 URL 应该看到登录页。如果直接进了工作台，说明没读到 `DATABASE_URL`，正在内存演示模式运行，重启后数据会丢。
 
 镜像里 `NODE_ENV=production`，登录 Cookie 只在 HTTPS 下发送。Render 默认就是 HTTPS；如果在本地用 `http://` 跑这个镜像，浏览器登录会失败，但用 Bearer 令牌调 API 不受影响。
 

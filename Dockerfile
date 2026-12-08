@@ -17,6 +17,9 @@ RUN npm run build --workspace backend \
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
+# Fewer malloc arenas: OCR and PDF rendering run on several threads, and without this the
+# process keeps memory it no longer uses (measured: 445 MiB vs 296 MiB after repeated OCR).
+ENV MALLOC_ARENA_MAX=2
 ENV HOST=0.0.0.0
 COPY --from=build /app /app
 EXPOSE 3001

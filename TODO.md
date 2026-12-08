@@ -102,6 +102,10 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
   - 验证：`verify-contract` 新增 7 组检查（26 个接口），在 PGlite 和 PostgreSQL 16 上通过；浏览器实测管理员加人、分店经理上传和不能审批、财务搁置记名、改密码、退出，控制台无报错。
 - [ ] 生产部署使用私有对象存储并验证访问隔离。
 - [ ] 邮件找回密码，以及管理员操作日志。
+- [x] 修复 Render 512 MiB 内存不足（2026-12-08）。
+  - 原因：未设 `DATABASE_URL` 时用内存版 PGlite，本地用 512 MiB 控制组复现：启动峰值约 800 MiB，启动阶段就被杀。
+  - 新增 `SEMAK_DEMO=1`：连 PostgreSQL 的公开演示，不用登录，空库自动放三张示例核对，每天马来西亚时间 3 点重置（`004_app_state.sql`，`verify-demo-database.mjs`，PostgreSQL 16 通过）。
+  - 读单据全局排队、镜像设 `MALLOC_ARENA_MAX=2`。512 MiB 下实测：启动 125 MiB，连续 OCR 加多人同时上传峰值 385 MiB，没有触到上限。
 - [ ] 在 Docker / Render 上部署验收版，检查公开 URL、健康检查和完整流程。
   - 生产 Docker 镜像已在本地连独立 PostgreSQL 16 跑通 `verify-deployment.mjs`（两家企业、RM180、搁置、CSV、批准、隔离），重启容器后数据完整，同一个库上重复跑也通过。`render.yaml` 已声明 `DATABASE_URL`、`SEMAK_TENANTS`。
   - 待完成：按 [部署说明](docs/deployment.md) 建库、在 Render 部署，对公开 URL 跑 `verify-deployment.mjs`，重启服务后再跑 `--after-restart`，两次通过后勾选。
