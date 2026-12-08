@@ -56,7 +56,7 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
 
       <section className="ledger" aria-label="This month">
         <div><span>Invoiced</span><b>{money(k.invoiced)}</b><small>Total of the invoices checked</small></div>
-        <div><span>Still to query</span><b className={positive(k.detected) ? 'red' : ''}>{money(k.detected)}</b><small>Differences not yet settled</small></div>
+        <div><span>Still to query</span><b className={positive(k.detected) ? 'red' : ''}>{money(k.detected)}</b><small>Unsettled differences and possible duplicates</small></div>
         <div><span>Kept from being paid</span><b className={positive(k.prevented) ? 'green' : ''}>{money(k.prevented)}</b><small>Credit notes and invoices on hold</small></div>
         <div><span>Could save</span><b>{money(k.potentialSavings)}</b><small>Estimate, at the lowest branch price</small></div>
         <div><span>Invoices checked</span><b>{k.invoicesChecked}</b><small>Read and matched by the agents</small></div>
