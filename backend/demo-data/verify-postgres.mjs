@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
 
-const databaseUrl = process.env.DATABASE_URL?.trim();
+// Same sslmode handling as the app (postgres-state.service.ts strictSsl).
+const databaseUrl = process.env.DATABASE_URL?.trim().replace(/([?&]sslmode=)(prefer|require|verify-ca)(?=&|$)/i, '$1verify-full');
 if (!databaseUrl) throw new Error('Set DATABASE_URL to the PostgreSQL server under test');
 
 const run = randomBytes(4).toString('hex');

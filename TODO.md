@@ -33,8 +33,9 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
 - [x] 在本地磁盘版 PostgreSQL 引擎验证记录、原件、审批、价格和日志能跨重启保存。
 - [ ] 在目标 PostgreSQL 实例验证连接、迁移和备份。将候选版的分企业 JSONB 快照迁移至正式业务表。
   - 已在独立 PostgreSQL 16 服务器（非 PGlite）上通过 `npm run verify:postgres`：两家虚构企业，RM180 差额、搁置、CSV、批准、重复发票拦截、价格历史；应用重启和数据库重启后原件、审批、CSV、价格均可恢复，互相访问返回 404。数据库断线后应用自动重连（此前会导致进程退出）。
-  - 团队目标库已建：Neon 项目 `divine-bonus-13681743`（新加坡区域，分支 `production`），已用 `neon init` 链接，连接字符串写入本地 `.env.local`（不进仓库），后端启动脚本会读取。云端开发环境只能走 HTTPS，连不上数据库端口，所以连接验证要在自己电脑或 Render 上跑：`npm run verify:postgres`。
-  - 仍待完成：在 Neon 上跑通 `verify:postgres`、备份与恢复演练、迁移至正式业务表。
+  - 团队目标库：Neon 项目 `divine-bonus-13681743`（新加坡区域，PostgreSQL 18.7，分支 `production`），用 `neon init` 链接，连接字符串在本地 `.env.local`（不进仓库），后端启动脚本会读取。
+  - 2026-12-08 在 Neon 上通过 `verify:postgres`（13 项，从 Windows PowerShell 运行）：两家虚构企业 RM180 差额、搁置、CSV、批准、重复发票拦截、价格历史；应用重启后原件、审批、CSV、价格、日志均恢复，互访返回 404。连接和自动建表（`semak_workspace_state`）在目标实例上确认可用。`sslmode=require` 改写为 `verify-full`，保持证书校验并去掉 pg 的警告。
+  - 仍待完成：备份与恢复演练、迁移至正式业务表。
 - [x] 准备固定的正常交易、数量差、单价差、缺签收和单位不一致样例，保留三份虚构采购 PDF。
 - [x] 验证三单核对及 MYR 十进制计算。实测有差异的一行是 RM720 参考金额，整张三行样例的参考金额是 RM980。RM180 差额拆成数量差和单价差各 RM90。
 

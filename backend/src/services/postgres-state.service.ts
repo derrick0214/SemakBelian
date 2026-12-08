@@ -8,11 +8,21 @@ interface Sql {
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
 }
 
+/**
+ * pg treats sslmode=prefer, require and verify-ca as verify-full today, warns on every connection,
+ * and will weaken them to libpq semantics in pg 9. Writing verify-full keeps today's checks
+ * (certificate and host name verified) and silences the warning. Managed hosts such as Neon
+ * have publicly trusted certificates, so verify-full works there.
+ */
+export function strictSsl(url: string) {
+  return url.replace(/([?&]sslmode=)(prefer|require|verify-ca)(?=&|$)/i, '$1verify-full');
+}
+
 export async function postgresRepository(url: string | undefined, directory: string | undefined) {
   let database: Sql;
   let close: () => Promise<void>;
   if (url) {
-    const pool = new Pool({ connectionString: url });
+    const pool = new Pool({ connectionString: strictSsl(url) });
     // An idle connection dropped by the server (restart, failover, idle timeout) must not stop the process.
     // The pool discards that client and the next query opens a new connection.
     pool.on('error', (error) => console.error('PostgreSQL idle connection error:', error.message));

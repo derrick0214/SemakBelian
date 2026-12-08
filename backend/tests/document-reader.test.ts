@@ -74,3 +74,15 @@ function fakePdf(): Buffer {
 beforeEach(() => {
   fakeFile = { originalname: 'test.pdf', mimetype: 'application/pdf', size: 100, buffer: fakePdf() };
 });
+
+import { strictSsl } from '../src/services/postgres-state.service.js';
+
+describe('PostgreSQL connection strings', () => {
+  it('keeps full certificate checks for sslmode=require and leaves other settings alone', () => {
+    expect(strictSsl('postgresql://u:p@ep-x.aws.neon.tech/neondb?sslmode=require&channel_binding=require'))
+      .toBe('postgresql://u:p@ep-x.aws.neon.tech/neondb?sslmode=verify-full&channel_binding=require');
+    expect(strictSsl('postgres://u:p@h/db?channel_binding=require&sslmode=prefer')).toBe('postgres://u:p@h/db?channel_binding=require&sslmode=verify-full');
+    expect(strictSsl('postgres://u:p@127.0.0.1:5432/db')).toBe('postgres://u:p@127.0.0.1:5432/db');
+    expect(strictSsl('postgres://u:p@h/db?sslmode=disable')).toBe('postgres://u:p@h/db?sslmode=disable');
+  });
+});
