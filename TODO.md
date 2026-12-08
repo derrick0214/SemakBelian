@@ -92,6 +92,7 @@ GitHub `main` 已同步当前候选版。下列勾选项反映已核对的本地
   - 企业隔离：互访记录、原件、CSV、审批一律 404（`verify-contract`、`verify-postgres`、`verify-deployment`）。
 - [x] 验证两个本地工作区分别登录，并隔离核对记录、原件、CSV、价格和日志。
 - [x] 用浏览器实测编译后的工作台：登录、上传三份 PDF、显示 RM180、核对、搁置、CSV 下载，控制台无报错。界面显示规则版本，不再出现 "rule engine v?"。
+- [x] 前端按设计稿重做：侧边导航与 6 个页面（Dashboard、Check a delivery、To review、All reconciliations、核对工作台、Prices and savings、Agent activity），三联复写单据对齐显示、对账算式、红笔标记差异、决定后盖章。浏览器实测登录、上传、核对、搁置、各页面，控制台无报错。
 - [ ] 接入个人账号与财务角色。生产部署使用私有对象存储并验证访问隔离。
 - [ ] 在 Docker / Render 上部署验收版，检查公开 URL、健康检查和完整流程。
   - 生产 Docker 镜像已在本地连独立 PostgreSQL 16 跑通 `verify-deployment.mjs`（两家企业、RM180、搁置、CSV、批准、隔离），重启容器后数据完整，同一个库上重复跑也通过。`render.yaml` 已声明 `DATABASE_URL`、`SEMAK_TENANTS`。

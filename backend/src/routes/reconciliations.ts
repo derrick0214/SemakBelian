@@ -238,6 +238,8 @@ router.get('/reconciliations/:id', async (req, res) => {
     conversions: rec.conversions,
     review: rec.review,
     auditRunId: rec.auditRunId,
+    findings: rec.investigatedFindings,
+    blockers: rec.blockers,
     createdAt: rec.createdAt,
   });
 });

@@ -84,11 +84,17 @@ export class Workspace {
   }
 
   async recent(limit: number) {
-    const { rows } = await this.db.query<{ id: string; created_at: Date; status: StoredReconciliation['status']; branch_code: string; supplier_code: string; invoice_number: string | null }>(
+    const { rows } = await this.db.query<{ id: string; created_at: Date; status: StoredReconciliation['status']; branch_code: string; supplier_code: string;
+      invoice_number: string | null; invoice_total: string | null; net_difference: string | null; roles: string[]; finding_types: string[] }>(
       `select r.reconciliation_id id, r.created_at, r.status, r.branch_code, r.supplier_code,
-              (select d.document_number from documents d where d.reconciliation_id = r.reconciliation_id and d.role = 'invoice') invoice_number
+              (select d.document_number from documents d where d.reconciliation_id = r.reconciliation_id and d.role = 'invoice') invoice_number,
+              r.current_snapshot->>'invoiceTotal' invoice_total, r.current_snapshot->>'netDifference' net_difference,
+              array(select d.role from documents d where d.reconciliation_id = r.reconciliation_id and d.extraction_error is null
+                    order by array_position(array['po','do','invoice'], d.role)) roles,
+              array(select f->>'type' from jsonb_array_elements(coalesce(r.current_snapshot->'findings', '[]'::jsonb)) f) finding_types
        from reconciliations r where r.org_id = $1 order by r.created_at desc, r.reconciliation_id limit $2`, [this.orgId, limit]);
-    return rows.map((r) => ({ id: r.id, createdAt: iso(r.created_at), status: r.status, branchId: r.branch_code, supplierId: r.supplier_code, invoiceNumber: r.invoice_number }));
+    return rows.map((r) => ({ id: r.id, createdAt: iso(r.created_at), status: r.status, branchId: r.branch_code, supplierId: r.supplier_code,
+      invoiceNumber: r.invoice_number, invoiceTotal: r.invoice_total, netDifference: r.net_difference, documents: r.roles, findingTypes: r.finding_types }));
   }
 
   /** Approved price observations in recording order. Push new ones onto the array; they are saved on commit. */

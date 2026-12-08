@@ -3,14 +3,13 @@ import {
   fetchReconciliation,
   patchInputs,
   confirmConversion,
-  previewUrl,
   suggestPairings,
   type PairingSuggestion,
   type ReconciliationDetail,
   type DocumentLine,
   type CorrectionChange,
 } from '../services/api';
-import { SnapshotView, ErrorBox } from './SnapshotView';
+import { ErrorBox } from '../ui';
 
 /**
  * Input review workspace: original document preview, per-line field
@@ -22,6 +21,7 @@ type Role = 'po' | 'do' | 'invoice';
 const ROLES: Role[] = ['po', 'do', 'invoice'];
 const FIELDS = ['quantity', 'unitPrice', 'netAmount', 'unit', 'rawName'] as const;
 
+/** Line corrections, AI pairing and unit conversions. Embedded in the reconciliation page, which shows the originals and totals itself. */
 export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onInputChanged }: { reconciliationId: string; aiPairing?: boolean; onInputChanged: () => void }) {
   const [detail, setDetail] = useState<ReconciliationDetail | null>(null);
   const [activeRole, setActiveRole] = useState<Role>('invoice');
@@ -128,17 +128,8 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
   const editKey = (role: Role, ln: number, field: string) => `${role}|${ln}|${field}`;
 
   return (
-    <div style={{ marginTop: '1.5rem' }}>
-      <h2>Input Review — Document Agent results</h2>
+    <div className="corrections">
 
-      {/* Original document preview + evidence */}
-      <div style={{ margin: '0.75rem 0', display: 'flex', gap: '0.5rem' }}>
-        {ROLES.map((r) => (
-          <a key={r} className="button-link" href={previewUrl(reconciliationId, r)} target="_blank" rel="noreferrer">
-            Open {r.toUpperCase()} original
-          </a>
-        ))}
-      </div>
 
       {ROLES.map((role) => {
         const lines = linesOf(role);
@@ -285,7 +276,6 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
       {notice && <p className="badge ok" style={{ marginTop: '0.5rem', display: 'inline-block' }}>{notice}</p>}
       {error && <div style={{ marginTop: '0.5rem' }}><ErrorBox message={error} /></div>}
 
-      {detail.snapshot && <SnapshotView snapshot={detail.snapshot} ruleVersion={detail.ruleVersion ?? undefined} />}
     </div>
   );
 }

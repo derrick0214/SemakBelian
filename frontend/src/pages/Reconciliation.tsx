@@ -1,0 +1,342 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  draftAuditNarrative, exportCsvUrl, fetchReconciliation, previewUrl, retryExtraction, runAudit, submitReview,
+  type AiLanguage, type AuditNarrativeResponse, type DocumentLine, type DocumentRole, type InvestigatedFinding, type ReconciliationDetail,
+} from '../services/api';
+import { InputReviewWorkspace } from '../components/InputReviewWorkspace';
+import { ErrorBox, FINDING_TITLES, money, positive, ROLE_NAMES, ROLE_SHORT, Status } from '../ui';
+import './pages.css';
+
+const ROLES: DocumentRole[] = ['po', 'do', 'invoice'];
+const keyOf = (line: DocumentLine & { supplierSku?: string | null; productId?: string | null }) => line.productId ?? line.supplierSku ?? line.rawName.trim();
+const HARD = ['MISSING_DELIVERY_EVIDENCE', 'UNIT_MISMATCH', 'CALCULATION_MISMATCH'];
+const findingKey = (f: { type: string; productKey: string }) => `${f.type}|${f.productKey}`;
+
+/** Rows by product, so each product reads straight across the three copies. */
+function rows(detail: ReconciliationDetail) {
+  const order: string[] = [];
+  const byKey = new Map<string, Partial<Record<DocumentRole, DocumentLine>>>();
+  for (const role of ROLES) {
+    for (const line of detail.input?.[`${role}Lines`] ?? []) {
+      const key = keyOf(line);
+      if (!byKey.has(key)) { byKey.set(key, {}); order.push(key); }
+      byKey.get(key)![role] ??= line;
+    }
+  }
+  return order.map((key) => ({ key, lines: byKey.get(key)! }));
+}
+
+/** Which figures the audit questions, per product and copy. */
+function marks(detail: ReconciliationDetail) {
+  const bad = new Set<string>();
+  for (const f of detail.snapshot?.findings ?? []) {
+    const k = f.productKey;
+    if (f.type === 'QUANTITY_OVERBILLING') bad.add(`${k}|invoice|qty`);
+    if (f.type === 'PRICE_MISMATCH') bad.add(`${k}|invoice|price`);
+    if (f.type === 'UNAUTHORIZED_ITEM') { bad.add(`${k}|invoice|qty`); bad.add(`${k}|invoice|price`); }
+    if (f.type === 'MISSING_DELIVERY_EVIDENCE') bad.add(`${k}|do|missing`);
+    if (f.type === 'UNIT_MISMATCH') for (const r of ROLES) bad.add(`${k}|${r}|qty`);
+    if (f.type === 'CALCULATION_MISMATCH') bad.add(`${k}|invoice|price`);
+  }
+  return bad;
+}
+
+function headline(d: ReconciliationDetail) {
+  const s = d.snapshot;
+  if (d.status === 'failed') return `A document from ${d.supplierId} could not be read`;
+  if (!s) return `Delivery from ${d.supplierId}`;
+  if (positive(s.netDifference)) return `${d.supplierId} has invoiced ${money(s.netDifference)} more than you ordered and received`;
+  if (s.findings.length) return `${d.supplierId}'s invoice needs a check before payment`;
+  return `${d.supplierId}'s invoice matches what you ordered and received`;
+}
+
+function Copies({ detail }: { detail: ReconciliationDetail }) {
+  const all = rows(detail);
+  const bad = marks(detail);
+  const ext = detail.extraction as Record<string, { documentNumber: string | null; documentDate?: string | null } | undefined>;
+  const totals: Record<DocumentRole, string | null> = {
+    po: detail.input ? sumLines(detail.input.poLines) : null, do: null, invoice: detail.snapshot?.invoiceTotal ?? null,
+  };
+  return (
+    <div className="set">
+      {ROLES.map((role) => (
+        <article key={role} className={`copy paper ${role} typed`} aria-label={ROLE_NAMES[role]}>
+          <h3>{ROLE_NAMES[role]}</h3>
+          <div className="no">{ext[role]?.documentNumber ?? 'No number read'}</div>
+          <div className="date">{ext[role]?.documentDate ?? ' '}</div>
+          {all.map(({ key, lines }) => {
+            const line = lines[role];
+            if (!line) {
+              return <div key={key} className={`ln absent${bad.has(`${key}|${role}|missing`) ? ' bad-row' : ''}`}><span>{key}</span><span className="qty">not on this copy</span></div>;
+            }
+            const qBad = bad.has(`${key}|${role}|qty`);
+            const pBad = bad.has(`${key}|${role}|price`);
+            return (
+              <a key={key} className="ln" href={previewUrl(detail.id, role)} target="_blank" rel="noreferrer" title="Open the page this line was read from">
+                <span title={line.rawName}>{line.rawName}</span>
+                <span className={`qty${qBad ? ' bad' : ''}`}>{line.quantity ?? '?'} {line.unit ?? ''}</span>
+                <span className="where">line {line.lineNumber}</span>
+                {role !== 'do' && <span className={`price${pBad ? ' bad' : ''}`}>{money(line.unitPrice)}</span>}
+              </a>
+            );
+          })}
+          <div className="tot">
+            {role === 'do'
+              ? <><span>Signed on delivery</span>{ext.do && <span className="chop">RECEIVED</span>}</>
+              : <><span>Total</span><b className={role === 'invoice' && positive(detail.snapshot?.netDifference) ? 'red' : ''}>{money(totals[role])}</b></>}
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function sumLines(lines: DocumentLine[]) {
+  const sen = lines.reduce((t, l) => t + (l.netAmount ? Math.round(Number(l.netAmount) * 100) : 0), 0);
+  const s = String(sen).padStart(3, '0');
+  return s.slice(0, -2) + '.' + s.slice(-2);
+}
+
+function Originals({ detail }: { detail: ReconciliationDetail }) {
+  const ext = detail.extraction as Record<string, { source?: string; missingFields: string[]; error?: string } | undefined>;
+  return (
+    <section className="originals">
+      <h2>Originals</h2>
+      <div className="files">
+        {ROLES.filter((r) => ext[r]).map((role) => {
+          const e = ext[role]!;
+          const how = e.error ? 'Could not be read' : e.source === 'ai_vision' ? 'Scan or photo, read by ILMU vision. Check it against the original'
+            : e.source === 'ocr' ? 'Scan or photo, read by OCR. Check it against the original' : e.source === 'pdf_text' ? 'Text read from the PDF' : 'Needs reading by hand';
+          return (
+            <a key={role} className="file" href={previewUrl(detail.id, role)} target="_blank" rel="noreferrer">
+              <span className={`pg paper ${role}`}><i /><i style={{ width: '70%' }} /><i /><i className="hit" /><i /><i style={{ width: '55%' }} /></span>
+              <span><b>Open the {ROLE_SHORT[role]}</b>{how}</span>
+            </a>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function Message({ detail }: { detail: ReconciliationDetail }) {
+  const [language, setLanguage] = useState<AiLanguage>('ms');
+  const [result, setResult] = useState<AuditNarrativeResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const draft = async (lang: AiLanguage) => {
+    setLanguage(lang); setBusy(true); setError(''); setCopied(false);
+    try { setResult(await draftAuditNarrative(detail.id, lang)); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const n = result?.narrative;
+  const text = n ? `${n.supplierMessage.subject}\n\n${n.supplierMessage.body}` : '';
+  return (
+    <section className="message">
+      <h2>Message to {detail.supplierId}</h2>
+      <div className="langs" role="tablist">
+        {(['en', 'ms', 'zh'] as const).map((l) => (
+          <button key={l} role="tab" aria-selected={language === l && Boolean(n)} className={language === l && n ? 'on' : ''} disabled={busy} onClick={() => draft(l)}>
+            {{ en: 'English', ms: 'Bahasa Malaysia', zh: '中文' }[l]}
+          </button>
+        ))}
+      </div>
+      {!n && !busy && !error && <p className="soft small">Choose a language and ILMU drafts a message asking the supplier to confirm or correct the invoice. Every amount in it comes from the check above.</p>}
+      {busy && <p className="soft small">Drafting…</p>}
+      {error && <ErrorBox message={error} />}
+      {n && (
+        <>
+          <div className="letter paper">
+            <div className="subj">{n.supplierMessage.subject}</div>
+            <p style={{ whiteSpace: 'pre-wrap' }}>{n.supplierMessage.body}</p>
+          </div>
+          <div className="under"><span>Drafted by {result?.model}. Read it before you send it.</span>
+            <button className="linkish" onClick={async () => { await navigator.clipboard?.writeText(text).catch(() => undefined); setCopied(true); }}>{copied ? 'Copied' : 'Copy message'}</button></div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Tally({ detail }: { detail: ReconciliationDetail }) {
+  const s = detail.snapshot;
+  if (!s) return null;
+  const over = positive(s.netDifference);
+  return (
+    <section className="tally">
+      <div className="t"><span>Invoice {detail.extraction.invoice?.documentNumber ?? ''}</span><span>{money(s.invoiceTotal)}</span></div>
+      <div className="t less"><span>PO and signed DO support</span><span>{money(s.payableAmount)}</span></div>
+      <div className={`t sum${over ? '' : ' even'}`}><span>{over ? 'To query' : 'Difference'}</span><span>{money(s.netDifference)}</span></div>
+      {over && (
+        <div className="of">
+          {positive(s.quantityDifferenceTotal) && <span><b>{money(s.quantityDifferenceTotal)}</b> for quantities not delivered</span>}
+          {positive(s.priceDifferenceTotal) && <span><b>{money(s.priceDifferenceTotal)}</b> from prices above the PO</span>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Finding({ f, decision, onDecide, open }: { f: InvestigatedFinding; decision?: string; onDecide?: (status: string) => void; open: boolean }) {
+  return (
+    <div className="find">
+      <div className="ft"><span>{FINDING_TITLES[f.type] ?? f.type}</span>{positive(f.amount) && <span>{money(f.amount)}</span>}</div>
+      <p>{f.productKey}: {f.description}</p>
+      <div className="refs">{(f.evidence ?? []).map((e) => <span key={e.role + e.lineNumber} className={`doc ${e.role}`}>{ROLE_SHORT[e.role]} line {e.lineNumber}</span>)}</div>
+      {f.investigation.some((s) => s.tool !== 'retrieve_document_evidence()') && <ul className="checked">{f.investigation.filter((s) => s.tool !== 'retrieve_document_evidence()').map((step, i) => <li key={i}>{step.result}</li>)}</ul>}
+      {open && onDecide && (
+        <label className="decide-one">Outcome
+          <select value={decision ?? 'needs_information'} onChange={(e) => onDecide(e.target.value)}>
+            <option value="needs_information">Waiting for information</option>
+            <option value="explained">Explained, can be paid</option>
+            <option value="confirmed">A real difference</option>
+          </select>
+        </label>
+      )}
+    </div>
+  );
+}
+
+function Decision({ detail, onDone }: { detail: ReconciliationDetail; onDone: (decision: 'approve' | 'hold') => void }) {
+  const findings = detail.findings ?? [];
+  const [decisions, setDecisions] = useState<Record<string, string>>({});
+  const [note, setNote] = useState('');
+  const [reviewer, setReviewer] = useState('');
+  const [receipt, setReceipt] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const s = detail.snapshot;
+  const blocked = findings.filter((f) => HARD.includes(f.type));
+  const unexplained = findings.filter((f) => decisions[findingKey(f)] !== 'explained');
+  const canApprove = Boolean(s?.comparableLineCount && !s.unmatchedLines.length && receipt && reviewer.trim() && !blocked.length && !unexplained.length && (findings.length === 0 || note.trim()));
+  const why = !receipt ? 'Tick that you have seen the signed delivery order.' : !reviewer.trim() ? 'Enter your name.'
+    : blocked.length ? 'Resolve the missing evidence or units first. Hold it until then.'
+    : unexplained.length ? 'Mark each finding as explained, with a note, to approve.' : findings.length && !note.trim() ? 'Add a note explaining the findings.' : '';
+  const submit = async (decision: 'approve' | 'hold') => {
+    if (!detail.auditRunId) return;
+    setBusy(true); setError('');
+    try {
+      await submitReview(detail.id, {
+        auditRunId: detail.auditRunId, expectedRevision: detail.revision, decision, reviewedBy: reviewer.trim() || 'Finance', receiptConfirmed: receipt,
+        note: note.trim() || undefined,
+        findingDecisions: findings.map((f) => ({ type: f.type, productKey: f.productKey, status: decisions[findingKey(f)] ?? 'needs_information',
+          note: decisions[findingKey(f)] === 'explained' ? note.trim() || undefined : undefined })),
+      });
+      onDone(decision);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <section>
+        <h2>What the Audit Agent found</h2>
+        {findings.length === 0 ? <p className="soft">Every line matches across the three copies.</p> : (
+          <div className="ruled">
+            {findings.map((f) => <Finding key={findingKey(f)} f={f} open decision={decisions[findingKey(f)]} onDecide={(v) => setDecisions((p) => ({ ...p, [findingKey(f)]: v }))} />)}
+          </div>
+        )}
+      </section>
+      <section>
+        <h2>Your decision</h2>
+        <div className="decide">
+          <label className="tick"><input type="checkbox" checked={receipt} onChange={(e) => setReceipt(e.target.checked)} /> I have seen the signed delivery order</label>
+          <input className="who" placeholder="Your name" value={reviewer} onChange={(e) => setReviewer(e.target.value)} aria-label="Your name" />
+          <textarea className="note" rows={2} placeholder="Note for the record, e.g. what the supplier said" value={note} onChange={(e) => setNote(e.target.value)} />
+          <div className="acts">
+            <button className="btn ghost" disabled={busy} onClick={() => submit('hold')}>Put on hold</button>
+            <button className="btn" disabled={busy || !canApprove} onClick={() => submit('approve')}>Approve</button>
+          </div>
+          {why && <span className="why">{why}</span>}
+          {error && <ErrorBox message={error} />}
+        </div>
+      </section>
+    </>
+  );
+}
+
+function Outcome({ detail, fresh }: { detail: ReconciliationDetail; fresh: boolean }) {
+  const r = detail.review;
+  if (!r) return null;
+  const approved = r.decision === 'approve';
+  return (
+    <section className="outcome">
+      <span className={`stamp ${approved ? 'approve' : 'hold'}${fresh ? ' fresh' : ''}`}>{approved ? <>APPROVED</> : <>ON<br />HOLD</>}</span>
+      <div>
+        <p><b>{approved ? 'Approved' : 'Put on hold'}</b> by {r.reviewedBy}, {new Date(r.decidedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>
+        {r.note && <p className="soft small">“{r.note}”</p>}
+        <a className="btn plain" href={exportCsvUrl(detail.id)}>Download the CSV</a>
+      </div>
+      {(detail.findings ?? []).length > 0 && (
+        <div className="ruled" style={{ gridColumn: '1 / -1' }}>
+          {detail.findings!.map((f) => <Finding key={findingKey(f)} f={f} open={false} />)}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: string; aiPairing: boolean; aiNarrative: boolean; onChanged: () => void }) {
+  const [detail, setDetail] = useState<ReconciliationDetail | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const [version, setVersion] = useState(0);
+  const load = useCallback(async () => {
+    try { setDetail(await fetchReconciliation(id)); setError(''); } catch (e) { setError((e as Error).message); }
+  }, [id]);
+  useEffect(() => { void load(); }, [load]);
+  if (error && !detail) return <ErrorBox message={error} />;
+  if (!detail) return <p className="soft">Loading…</p>;
+
+  const act = async (work: () => Promise<unknown>) => {
+    setBusy(true); setError('');
+    try { await work(); await load(); onChanged(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const decided = detail.status === 'approved' || detail.status === 'on_hold';
+  const audited = Boolean(detail.auditRunId) && detail.status !== 'input_review';
+  return (
+    <>
+      <div className="crumb"><a href="#/review">To review</a> / <a href="#/all">All reconciliations</a></div>
+      <h1 className="rec-title">{headline(detail)}</h1>
+      <div className="meta-row"><Status status={detail.status} /><span>{detail.branchId} branch</span><span>Checked {new Date(detail.createdAt).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
+      {error && <div style={{ marginTop: 12 }}><ErrorBox message={error} /></div>}
+
+      <div className="rec-body">
+        <div>
+          {detail.status === 'failed' ? (
+            <div className="next-step">
+              <p>At least one file could not be read. Try reading it again, or upload a clearer copy as a new check.</p>
+              <button className="btn" disabled={busy} onClick={() => act(() => retryExtraction(detail.id, detail.revision))}>Try reading again</button>
+            </div>
+          ) : <Copies detail={detail} />}
+          <p className="note-line">Underlined in red: a figure the other copies do not support. Select a line to open the page it was read from.</p>
+
+          {!decided && detail.status !== 'failed' && (
+            <details className="fix" open={detail.status === 'input_review' && (detail.snapshot?.unmatchedLines.length ?? 0) > 0}>
+              <summary>Correct what was read, pair differently named items, or confirm a unit conversion</summary>
+              <InputReviewWorkspace key={version} reconciliationId={detail.id} aiPairing={aiPairing} onInputChanged={() => { setVersion((v) => v + 1); void load(); onChanged(); }} />
+            </details>
+          )}
+
+          <Originals detail={detail} />
+          {aiNarrative && audited && (detail.findings?.length ?? 0) > 0 && <Message detail={detail} />}
+        </div>
+
+        <div className="aside">
+          <Tally detail={detail} />
+          {detail.status === 'input_review' && (
+            <section>
+              <h2>Next step</h2>
+              <p className="soft small" style={{ marginBottom: 10 }}>Check the lines on the left. When they are right, the Audit Agent matches them and explains every difference.</p>
+              <button className="btn" disabled={busy} onClick={() => act(() => runAudit(detail.id))}>{busy ? 'Checking…' : 'Run the audit'}</button>
+            </section>
+          )}
+          {detail.status === 'finance_review' && <Decision detail={detail} onDone={() => { setFresh(true); void act(async () => undefined); }} />}
+          {decided && <Outcome detail={detail} fresh={fresh} />}
+        </div>
+      </div>
+    </>
+  );
+}

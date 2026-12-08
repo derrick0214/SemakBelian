@@ -76,6 +76,14 @@ async function get(base, path, token) {
   if (body?.error) delete body.error.requestId; // a new random ID on every request
   return body;
 }
+/** The current API adds fields v1 did not have; compare the fields v1 served. */
+function likeV1(actual, expected) {
+  if (Array.isArray(expected)) return expected.map((item, i) => likeV1(actual?.[i], item));
+  if (expected && typeof expected === 'object' && actual && typeof actual === 'object') {
+    return Object.fromEntries(Object.keys(expected).map((key) => [key, likeV1(actual[key], expected[key])]));
+  }
+  return actual;
+}
 const post = (base, path, token, body) => fetch(base + path, { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 try {
@@ -89,21 +97,21 @@ try {
   for (const key of ['held', 'clean', 'failed']) {
     const id = ids[key];
     const want = expected.a[key];
-    assert.deepEqual(await get(base, '/reconciliations/' + id, tokens.a), want.detail, key + ' record');
+    assert.deepEqual(likeV1(await get(base, '/reconciliations/' + id, tokens.a), want.detail), want.detail, key + ' record');
     assert.deepEqual(await get(base, `/reconciliations/${id}/export`, tokens.a), want.export, key + ' CSV');
     for (const role of ['po', 'do', 'invoice']) {
       assert.deepEqual(await get(base, `/reconciliations/${id}/documents/${role}/preview`, tokens.a), want.previewBytes[role], `${key} ${role} file`);
     }
     assert.deepEqual(await get(base, '/agents/runs?reconciliationId=' + id, tokens.a), want.runs, key + ' agent runs');
   }
-  assert.deepEqual(await get(base, '/reconciliations', tokens.a), expected.a.list);
+  assert.deepEqual(likeV1(await get(base, '/reconciliations', tokens.a), expected.a.list), expected.a.list);
   assert.deepEqual(await get(base, '/intelligence/price-history', tokens.a), expected.a.prices);
   assert.deepEqual(await get(base, '/agents/runs', tokens.a), expected.a.runs);
-  assert.deepEqual(await get(base, '/reconciliations/' + ids.other, tokens.b), expected.b.other.detail);
+  assert.deepEqual(likeV1(await get(base, '/reconciliations/' + ids.other, tokens.b), expected.b.other.detail), expected.b.other.detail);
   assert.deepEqual(await get(base, `/reconciliations/${ids.other}/export`, tokens.b), expected.b.other.export);
-  assert.deepEqual(await get(base, '/reconciliations', tokens.b), expected.b.list);
+  assert.deepEqual(likeV1(await get(base, '/reconciliations', tokens.b), expected.b.list), expected.b.list);
   assert.deepEqual(await get(base, '/intelligence/price-history', tokens.b), expected.b.prices);
-  pass('every moved record, file, CSV, list, price and agent log matches what v1 served, byte for byte');
+  pass('every moved record, file, CSV, list, price and agent log matches what v1 served (fields added since v1 aside)');
 
   assert.equal((await fetch(base + '/reconciliations/' + ids.other, { headers: { Authorization: 'Bearer ' + tokens.a } })).status, 404);
   assert.equal((await fetch(base + '/reconciliations/' + ids.held, { headers: { Authorization: 'Bearer ' + tokens.b } })).status, 404);
@@ -133,7 +141,7 @@ try {
   base = await start();
   assert.doesNotMatch(log, /Moved v1 workspace data/);
   assert.equal((await get(base, '/reconciliations', tokens.a)).records.length, 4);
-  assert.deepEqual(await get(base, '/reconciliations/' + ids.held, tokens.a), expected.a.held.detail);
+  assert.deepEqual(likeV1(await get(base, '/reconciliations/' + ids.held, tokens.a), expected.a.held.detail), expected.a.held.detail);
   pass('a second start moves nothing again; the v1 table is kept as semak_workspace_state_v1');
   console.log('Migration verification passed.');
 } finally {

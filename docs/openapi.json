@@ -2335,7 +2335,11 @@
           "status",
           "branchId",
           "supplierId",
-          "invoiceNumber"
+          "invoiceNumber",
+          "invoiceTotal",
+          "netDifference",
+          "documents",
+          "findingTypes"
         ],
         "properties": {
           "id": {
@@ -2364,6 +2368,42 @@
                 "type": "null"
               }
             ]
+          },
+          "invoiceTotal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "netDifference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Invoice total minus what the PO and signed DO support."
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentRole"
+            },
+            "description": "Documents read without error, in PO, DO, invoice order."
+          },
+          "findingTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingType"
+            }
           }
         }
       },
@@ -2470,6 +2510,20 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InvestigatedFinding"
+            },
+            "description": "Findings of the current audit run, with what the Audit Agent checked. Present after an audit."
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What must be resolved before approval, from the current audit run."
           }
         }
       },

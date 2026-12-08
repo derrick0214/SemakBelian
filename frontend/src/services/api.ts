@@ -102,6 +102,10 @@ export async function uploadDocuments(files: { po?: File; do?: File; invoice?: F
 export interface InvestigatedFinding {
   type: string;
   productKey: string;
+  quantityDelta?: string | null;
+  poUnitPrice?: string | null;
+  invoiceUnitPrice?: string | null;
+  evidence?: Array<{ role: DocumentRole; lineNumber: number; sourcePage?: number | null; sourceText?: string | null }>;
   amount: string;
   description: string;
   recommendation: string;
@@ -204,6 +208,12 @@ export interface ReconciliationDetail {
   conversions?: Record<string, { fromUnit: string; toUnit: string; numerator: string; denominator: string; confirmedBy: string }>;
   auditRunId?: string;
   extraction: UploadResponse['extraction'];
+  branchId: string;
+  supplierId: string;
+  createdAt: string;
+  findings?: InvestigatedFinding[];
+  blockers?: string[];
+  review?: { decision: 'approve' | 'hold'; reviewedBy: string; decidedAt: string; note?: string; findingDecisions: Array<{ type: string; productKey: string; status: string; note?: string }> } | null;
 }
 
 export interface SavedReconciliation {
@@ -213,6 +223,16 @@ export interface SavedReconciliation {
   branchId: string;
   supplierId: string;
   invoiceNumber: string | null;
+  invoiceTotal: string | null;
+  netDifference: string | null;
+  documents: DocumentRole[];
+  findingTypes: string[];
+}
+
+export async function retryExtraction(id: string, expectedRevision: number): Promise<UploadResponse> {
+  return handle(await fetch(`${BASE}/reconciliations/${id}/retry`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': newIdempotencyKey() }, body: JSON.stringify({ expectedRevision }),
+  }));
 }
 
 export async function fetchSavedReconciliations(): Promise<SavedReconciliation[]> {
