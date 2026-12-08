@@ -1998,6 +1998,46 @@
           }
         }
       }
+    },
+    "/reports/monthly": {
+      "get": {
+        "operationId": "getMonthlyReport",
+        "summary": "One month's checks, with totals overall, by branch and by supplier",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A check belongs to the month it was checked in, in Malaysia time. A branch manager sees only their branches.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonthlyReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4449,6 +4489,214 @@
               "$ref": "#/components/schemas/DashboardAlert"
             },
             "description": "Likely duplicates, overcharges waiting for a decision, price rises in approved prices, and branch price gaps."
+          }
+        }
+      },
+      "ReportTotals": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "checks",
+          "approved",
+          "onHold",
+          "invoiced",
+          "toQuery",
+          "credited",
+          "heldBack"
+        ],
+        "properties": {
+          "checks": {
+            "type": "integer"
+          },
+          "approved": {
+            "type": "integer"
+          },
+          "onHold": {
+            "type": "integer"
+          },
+          "invoiced": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "toQuery": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Positive net differences, after credit notes."
+          },
+          "credited": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Credit notes on approved invoices."
+          },
+          "heldBack": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "To query on invoices on hold."
+          }
+        }
+      },
+      "MonthlyReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "month",
+          "months",
+          "branch",
+          "branches",
+          "totals",
+          "byBranch",
+          "bySupplier",
+          "rows"
+        ],
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}$"
+          },
+          "months": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            }
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totals": {
+            "$ref": "#/components/schemas/ReportTotals"
+          },
+          "byBranch": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportGroup"
+            }
+          },
+          "bySupplier": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportGroup"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "reconciliationId",
+                "checkedAt",
+                "branchId",
+                "supplierId",
+                "invoiceNumber",
+                "status",
+                "invoiced",
+                "toQuery",
+                "credited"
+              ],
+              "properties": {
+                "reconciliationId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "checkedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "branchId": {
+                  "type": "string"
+                },
+                "supplierId": {
+                  "type": "string"
+                },
+                "invoiceNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "$ref": "#/components/schemas/Status"
+                },
+                "invoiced": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                },
+                "toQuery": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                },
+                "credited": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                }
+              }
+            },
+            "description": "Oldest first."
+          }
+        }
+      },
+      "ReportGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "checks",
+          "approved",
+          "onHold",
+          "invoiced",
+          "toQuery",
+          "credited",
+          "heldBack"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "integer"
+          },
+          "approved": {
+            "type": "integer"
+          },
+          "onHold": {
+            "type": "integer"
+          },
+          "invoiced": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "toQuery": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Positive net differences, after credit notes."
+          },
+          "credited": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Credit notes on approved invoices."
+          },
+          "heldBack": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "To query on invoices on hold."
           }
         }
       }

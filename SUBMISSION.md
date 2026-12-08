@@ -36,7 +36,7 @@ So far SemakBelian has only been tested by our team, with synthetic sample docum
 - Duplicate-invoice warnings, and price comparison across branches.
 - Workspaces for different businesses are isolated from each other.
 - A public demo that needs no sign-in, runs on PostgreSQL, and resets itself every day with three sample checks.
-- Automated checks: 73 unit tests, an API contract check over 27 operations, persistence, migration, deployment and demo-reset checks, runs on PostgreSQL 16, and a live check against the ILMU API.
+- Automated checks: 79 unit tests, an API contract check over 29 operations, persistence, migration, deployment and demo-reset checks, runs on PostgreSQL 16, and a live check against the ILMU API.
 - Runs within a 512 MiB server: measured at about 125 MiB at start and 385 MiB at peak with OCR and several uploads at once.
 
 ## Known limits

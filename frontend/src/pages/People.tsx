@@ -50,7 +50,7 @@ export function People() {
       <div className="two-cols">
         <div>
           <h2>{people.length === 0 ? 'Accounts' : people.length === 1 ? '1 person' : `${people.length} people`}</h2>
-          {people.length === 0 ? <p className="empty">No accounts yet. Add the first person on the right.</p> : (
+          {people.length === 0 ? <p className="empty">No accounts yet. Add the first person with the form.</p> : (
             <div className="people ruled">
               {people.map((p) => <PersonRow key={p.id} person={p} self={me.email === p.email} onChange={(body) => change(p, body)} onReset={() => reset(p)} />)}
             </div>

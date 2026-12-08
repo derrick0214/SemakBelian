@@ -118,3 +118,30 @@ export function buildDashboard(all: DashboardCheck[], prices: PriceObservation[]
 
   return { month, months: months.length ? months : [month], branch: query.branch?.trim() || null, branches, kpis, trend, breakdown, alerts: alerts.slice(0, 6) };
 }
+
+/** One month's checks for the report: a row each, totals, and the same totals by branch and by supplier. */
+export function buildReport(all: DashboardCheck[], query: { month?: string; branch?: string }, now = new Date()) {
+  const branchKey = query.branch?.trim().toLowerCase() || null;
+  const months = [...new Set(all.map((c) => monthOf(c.createdAt)))].sort().reverse();
+  const month = query.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(query.month) ? query.month : months[0] ?? monthOf(now.toISOString());
+  const branches = [...new Map(all.map((c) => [c.branchId.toLowerCase(), c.branchId])).values()].sort();
+  const checks = all.filter((c) => monthOf(c.createdAt) === month && (!branchKey || c.branchId.toLowerCase() === branchKey))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const rows = checks.map((c) => ({
+    reconciliationId: c.id, checkedAt: c.createdAt, branchId: c.branchId, supplierId: c.supplierId, invoiceNumber: c.invoiceNumber,
+    status: c.status, invoiced: money(positive(c.snapshot?.invoiceTotal)), toQuery: money(positive(c.snapshot?.netDifference)),
+    credited: money(positive(c.snapshot?.creditTotal)),
+  }));
+  const totals = (list: typeof rows) => ({
+    checks: list.length,
+    approved: list.filter((r) => r.status === 'approved').length,
+    onHold: list.filter((r) => r.status === 'on_hold').length,
+    invoiced: money(sum(list.map((r) => d(r.invoiced)))),
+    toQuery: money(sum(list.map((r) => d(r.toQuery)))),
+    credited: money(sum(list.filter((r) => r.status === 'approved').map((r) => d(r.credited)))),
+    heldBack: money(sum(list.filter((r) => r.status === 'on_hold').map((r) => d(r.toQuery)))),
+  });
+  const group = (key: 'branchId' | 'supplierId') => [...new Map(rows.map((r) => [r[key].toLowerCase(), r[key]])).values()].sort()
+    .map((name) => ({ name, ...totals(rows.filter((r) => r[key].toLowerCase() === name.toLowerCase())) }));
+  return { month, months: months.length ? months : [month], branch: query.branch?.trim() || null, branches, totals: totals(rows), byBranch: group('branchId'), bySupplier: group('supplierId'), rows };
+}

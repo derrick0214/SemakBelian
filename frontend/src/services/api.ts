@@ -442,3 +442,20 @@ export async function fetchDashboard(query: { month?: string; branch?: string } 
   const params = new URLSearchParams(Object.entries(query).filter(([, v]) => v) as Array<[string, string]>);
   return handle(await fetch(`${BASE}/dashboard${params.size ? '?' + params : ''}`));
 }
+
+export interface ReportTotals { checks: number; approved: number; onHold: number; invoiced: string; toQuery: string; credited: string; heldBack: string }
+export interface MonthlyReport {
+  month: string;
+  months: string[];
+  branch: string | null;
+  branches: string[];
+  totals: ReportTotals;
+  byBranch: Array<ReportTotals & { name: string }>;
+  bySupplier: Array<ReportTotals & { name: string }>;
+  rows: Array<{ reconciliationId: string; checkedAt: string; branchId: string; supplierId: string; invoiceNumber: string | null; status: string; invoiced: string; toQuery: string; credited: string }>;
+}
+
+export async function fetchMonthlyReport(query: { month?: string; branch?: string } = {}): Promise<MonthlyReport> {
+  const params = new URLSearchParams(Object.entries(query).filter(([, v]) => v) as Array<[string, string]>);
+  return handle(await fetch(`${BASE}/reports/monthly${params.size ? '?' + params : ''}`));
+}

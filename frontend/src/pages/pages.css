@@ -431,3 +431,15 @@ table.data { margin-top: 20px; }
   .activity th:nth-child(4), .activity td:nth-child(4) { display: none; }
   .key { margin-left: 0; }
 }
+.filters .btn { align-self: end; }
+@media (max-width: 760px) {
+  .chart.lines { overflow-x: auto; }
+  .chart.lines svg { min-width: 560px; }
+  .chart.lines .tip { display: none; }
+  .filters { flex-wrap: wrap; }
+  .filters label { min-width: 140px; }
+  .filters .btn { width: 100%; }
+  .activity table, table.activity { min-width: 620px; }
+  table.data, table.compare { min-width: 560px; }
+  .activity, .compare, table.data { display: block; }
+}

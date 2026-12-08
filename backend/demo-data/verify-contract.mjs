@@ -559,6 +559,9 @@ try {
   assert.equal(dash.kpis.detected, dash.breakdown.reduce((s, b) => s + Number(b.amount), 0).toFixed(2));
   assert.ok(dash.alerts.some((a) => a.kind === 'branch_gap' && a.lowBranchId === 'branch-two'));
   assert.equal((await call('GET', '/dashboard?branch=branch-two', { tenant: B, expect: 200 })).data.kpis.invoicesChecked, 1);
+  const report = (await call('GET', '/reports/monthly', { tenant: B, expect: 200 })).data;
+  assert.equal(report.totals.checks, report.rows.length);
+  assert.equal(report.totals.invoiced, dash.kpis.invoiced);
   pass('branch prices: RM38 at branch two against RM40 at branch one gives an estimated saving; credit notes on approved invoices are counted separately');
 
   // Personal accounts and roles (workspace C, signed in by its workspace token as the owner)

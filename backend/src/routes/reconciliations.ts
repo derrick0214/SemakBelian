@@ -18,7 +18,7 @@ import { idempotent } from '../services/idempotency.service.js';
 import { chatJson, ilmuConfig, IlmuError } from '../services/ilmu.service.js';
 import { suggestPairings } from '../agents/document.pairing.js';
 import { BRANCH_WINDOW_DAYS, compareBranches } from '../agents/intelligence.branches.js';
-import { buildDashboard } from '../services/dashboard.service.js';
+import { buildDashboard, buildReport } from '../services/dashboard.service.js';
 import { LANGUAGES, narrativePrompt, narrativeSystemPrompt, NarrativeRejected, validateNarrative, type Language } from '../agents/audit.narrative.js';
 import { insightsPrompt, insightsSystemPrompt, InsightsRejected, priceFacts, validateInsights } from '../agents/intelligence.insights.js';
 import type { AgentType } from '../services/agent-task-log.service.js';
@@ -669,6 +669,14 @@ router.get('/dashboard', async (req, res) => {
   const branch = typeof req.query.branch === 'string' ? req.query.branch : undefined;
   res.setHeader('Cache-Control', 'private, no-store');
   res.json(buildDashboard(await ws.dashboardChecks(), await ws.priceHistory(), { month, branch }));
+});
+
+// GET /reports/monthly — one month's checks with totals, by branch and by supplier.
+router.get('/reports/monthly', async (req, res) => {
+  const month = typeof req.query.month === 'string' ? req.query.month : undefined;
+  const branch = typeof req.query.branch === 'string' ? req.query.branch : undefined;
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(buildReport(await workspace().dashboardChecks(), { month, branch }));
 });
 
 // GET /intelligence/branch-prices — the same product's latest approved price per branch, with an

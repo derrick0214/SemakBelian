@@ -9,6 +9,7 @@ import { ReconciliationList } from './pages/ReconciliationList';
 import { Reconciliation } from './pages/Reconciliation';
 import { AgentActivity, Intelligence, Savings } from './pages/Insights';
 import { Account, People } from './pages/People';
+import { Reports } from './pages/Reports';
 import { AgentsIcon, BellIcon, ChevronIcon, DashboardIcon, ReportsIcon, SavingsIcon, SettingsIcon } from './icons';
 
 const NO_AI: AiFeatures = { aiPairing: false, aiNarrative: false, aiInsights: false, aiVision: false };
@@ -137,7 +138,7 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
   else if (route === '/intelligence') page = <Intelligence />;
   else if (route === '/activity') page = <AgentActivity go={go} />;
   else if (route === '/savings') page = <Savings aiInsights={ai.aiInsights} />;
-  else if (route === '/reports') page = <Soon title="Reports" />;
+  else if (route === '/reports') page = <Reports />;
   else if (route === '/settings') page = <Settings actor={actor} />;
   else page = <Dashboard go={go} />;
 
@@ -211,10 +212,6 @@ function Bell({ route }: { route: string }) {
       )}
     </div>
   );
-}
-
-function Soon({ title }: { title: string }) {
-  return <><h1>{title}</h1><p className="lede">This page is being built.</p></>;
 }
 
 /** People (admins) and the signed-in person's password. */

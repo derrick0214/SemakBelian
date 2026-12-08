@@ -72,3 +72,22 @@ describe('dashboard', () => {
     expect(buildDashboard([check({})], prices, { branch: 'Sri Petaling' }).kpis.potentialSavings).toBe('0.00');
   });
 });
+
+describe('monthly report', () => {
+  it('lists the month\'s checks with totals by branch and supplier', async () => {
+    const { buildReport } = await import('../src/services/dashboard.service.js');
+    const checks = [
+      check({ branchId: 'Subang', supplierId: 'ABC', status: 'on_hold', total: '1160.00', net: '180.00' }),
+      check({ branchId: 'Subang', supplierId: 'XYZ', status: 'approved', total: '800.00', net: '0.00', credit: '80.00' }),
+      check({ branchId: 'Sri Petaling', supplierId: 'ABC', status: 'approved', total: '944.00' }),
+      check({ createdAt: '2026-11-02T02:00:00Z', total: '50.00' }),
+    ];
+    const report = buildReport(checks, {});
+    expect(report.month).toBe('2026-12');
+    expect(report.totals).toEqual({ checks: 3, approved: 2, onHold: 1, invoiced: '2904.00', toQuery: '180.00', credited: '80.00', heldBack: '180.00' });
+    expect(report.byBranch.map((b) => [b.name, b.checks, b.invoiced])).toEqual([['Sri Petaling', 1, '944.00'], ['Subang', 2, '1960.00']]);
+    expect(report.bySupplier.map((b) => [b.name, b.checks])).toEqual([['ABC', 2], ['XYZ', 1]]);
+    expect(buildReport(checks, { branch: 'subang' }).rows).toHaveLength(2);
+    expect(buildReport(checks, { month: '2026-11' }).totals.invoiced).toBe('50.00');
+  });
+});
