@@ -54,9 +54,17 @@ main { padding: 30px 40px 56px; max-width: 1260px; min-width: 0; }
 .crumb { font-size: 13px; color: var(--ink-soft); margin-bottom: 10px; }
 .crumb a { color: inherit; }
 .lede { max-width: 62ch; margin-top: 8px; color: var(--ink-soft); font-size: 16px; }
+.side-menu { display: contents; }
+.menu-toggle { display: none; }
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; }
-  .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--rule); }
+  .side { position: sticky; top: 0; z-index: 10; height: auto; padding: 12px 14px; gap: 0; border-right: 0; border-bottom: 1px solid var(--rule); background: var(--ground); }
+  .brand { display: flex; align-items: center; justify-content: space-between; padding: 0; }
+  .brand img { width: 136px; }
+  .menu-toggle { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: 6px; border: 1.5px solid var(--rule); background: var(--paper); font-weight: 600; font-size: 14px; cursor: pointer; }
+  .side-menu { display: none; }
+  .side.open .side-menu { display: flex; flex-direction: column; gap: 18px; padding: 16px 0 6px; max-height: calc(100vh - 70px); overflow-y: auto; }
+  .side .foot { margin-top: 0; }
   main { padding: 22px 18px 40px; }
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { fetchAgentRuns, fetchBranchPrices, fetchPriceHistory, type AgentRun, type BranchPricesResponse, type PriceHistoryResponse } from '../services/api';
 import { InsightsPanel } from '../components/AiPanels';
 import { ErrorBox, money } from '../ui';
+import { stepText } from '../agentText';
 import './pages.css';
 
 export function Prices({ aiInsights }: { aiInsights: boolean }) {
@@ -109,7 +110,7 @@ export function AgentActivity({ go }: { go: (path: string) => void }) {
   return (
     <>
       <h1>Agent activity</h1>
-      <p className="lede">Every tool each agent ran, what it returned, and whether it finished. This is the record of what happened, not the model's reasoning.</p>
+      <p className="lede">Each step the agents took, newest first, and whether it finished. It records what happened, not the model's reasoning.</p>
       <div className="filter-row" role="tablist">
         {['all', 'document', 'audit', 'intelligence'].map((f) => (
           <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{f === 'all' ? 'All agents' : AGENT[f]}</button>
@@ -118,20 +119,25 @@ export function AgentActivity({ go }: { go: (path: string) => void }) {
       {shown.length === 0 ? <p className="empty">No runs yet.</p> : (
         <div className="runs ruled">
           {shown.map((r) => (
-            <div key={r.taskId} className="run">
-              <div className="run-head">
-                <b>{AGENT[r.taskType] ?? r.taskType}</b>
-                <span className={`state ${r.status === 'failed' ? 'wait' : r.status === 'completed' ? 'ok' : 'neutral'}`}>{r.status === 'failed' ? 'Failed' : r.status === 'completed' ? 'Finished' : 'Running'}</span>
-                <time>{new Date(r.createdAt).toLocaleString('en-MY', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
-                {r.reconciliationId && <button className="linkish" onClick={() => go('/r/' + r.reconciliationId)}>Open the delivery</button>}
+            <div key={r.taskId} className={`run ${r.taskType}`}>
+              <time dateTime={r.createdAt}>
+                <b>{new Date(r.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</b>
+                {new Date(r.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
+              </time>
+              <div>
+                <div className="run-head">
+                  <b>{AGENT[r.taskType] ?? r.taskType}</b>
+                  {r.status !== 'completed' && <span className={`state ${r.status === 'failed' ? 'wait' : 'neutral'}`}>{r.status === 'failed' ? 'Failed' : 'Running'}</span>}
+                  {r.attempt > 1 && <span className="soft small">Attempt {r.attempt}</span>}
+                  {r.reconciliationId && <button className="linkish" onClick={() => go('/r/' + r.reconciliationId)}>Open the delivery</button>}
+                </div>
+                {r.errorMessage && <p className="red small">{r.errorMessage}</p>}
+                <ul className="tools">
+                  {r.toolEvents.map((e) => (
+                    <li key={e.eventId} title={e.tool} className={e.status === 'failed' ? 'red' : ''}>{stepText(e)}</li>
+                  ))}
+                </ul>
               </div>
-              {r.errorMessage && <p className="red small">{r.errorMessage}</p>}
-              <ol className="tools">
-                {r.toolEvents.map((e) => (
-                  <li key={e.eventId}><code className="typed">{e.tool}</code> <span className="soft">{Object.entries(e.resultSummary).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(', ')}</span>
-                    {e.status === 'failed' && <span className="red"> failed</span>}</li>
-                ))}
-              </ol>
             </div>
           ))}
         </div>

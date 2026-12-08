@@ -3,6 +3,7 @@ import { fetchAgentRuns, fetchPriceHistory, fetchSavedReconciliations, type Agen
 import { ErrorBox, money, needsYou, positive } from '../ui';
 import { Queue } from './ReconciliationList';
 import { canDecide, useActor } from '../session';
+import { runSummary } from '../agentText';
 import './pages.css';
 
 const AGENT_NAMES: Record<string, string> = { document: 'Document Agent', audit: 'Audit Agent', intelligence: 'Intelligence Agent' };
@@ -92,8 +93,8 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
                 {runs.slice(0, 4).map((r) => (
                   <div key={r.taskId}>
                     <time>{new Date(r.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
-                    <span>{AGENT_NAMES[r.taskType] ?? r.taskType}: {r.toolEvents.map((e) => e.tool.replace('()', '').replace(/_/g, ' ')).slice(0, 2).join(', ')}
-                      <small>{r.status === 'failed' ? r.errorMessage ?? 'Failed' : `${r.toolEvents.length} step${r.toolEvents.length === 1 ? '' : 's'}`}</small></span>
+                    <span>{runSummary(r)}
+                      <small>{AGENT_NAMES[r.taskType] ?? r.taskType}{r.status === 'failed' ? ', failed' : ''}</small></span>
                   </div>
                 ))}
               </div>

@@ -21,10 +21,11 @@ export function Queue({ records, go }: { records: SavedReconciliation[]; go: (pa
           <CopyTabs documents={r.documents} />
           <span className="sup"><b>{r.supplierId}</b><span>{r.invoiceNumber ?? 'No invoice number'}, {r.branchId}</span></span>
           <span className="why">{why(r)}</span>
-          {positive(r.netDifference)
-            ? <span className="amt red">{money(r.netDifference)}</span>
-            : <span className="amt quiet"><Status status={r.status} /></span>}
-          <span className="age">{ago(r.createdAt)}</span>
+          <span className="amt">
+            {positive(r.netDifference) && <b className={r.status === 'approved' ? '' : 'red'}>{money(r.netDifference)}</b>}
+            {(!positive(r.netDifference) || !needsYou(r.status)) && <Status status={r.status} />}
+          </span>
+          <span className="age">{ago(r.createdAt) === 'today' ? new Date(r.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : ago(r.createdAt)}</span>
         </button>
       ))}
     </div>

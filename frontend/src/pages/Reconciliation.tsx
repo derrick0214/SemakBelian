@@ -377,6 +377,8 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
 
       <div className="rec-body">
         <div>
+          {/* On narrow screens the totals come first; the side column follows the copies there. */}
+          <div className="tally-top"><Tally detail={detail} /></div>
           {detail.status === 'failed' ? (
             <div className="next-step">
               <p>At least one file could not be read. Try reading it again, or upload a clearer copy as a new check.</p>
@@ -397,7 +399,7 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
         </div>
 
         <div className="aside">
-          <Tally detail={detail} />
+          <div className="tally-side"><Tally detail={detail} /></div>
           {detail.status === 'input_review' && (
             <section>
               <h2>Next step</h2>

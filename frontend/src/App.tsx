@@ -94,6 +94,8 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
   const actor = session.actor ?? DEMO_ACTOR;
   const [route, go] = useRoute();
   const [waiting, setWaiting] = useState(0);
+  const [menu, setMenu] = useState(false);
+  useEffect(() => setMenu(false), [route]);
   const ai = session.features ?? NO_AI;
   const refreshCount = useCallback(() => {
     fetchSavedReconciliations().then((r) => setWaiting(r.filter((x) => needsYou(x.status, canDecide(actor))).length)).catch(() => undefined);
@@ -119,8 +121,11 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
 
   return (
     <div className="app">
-      <aside className="side">
-        <div className="brand"><img src="/semakbelian-logo.png" alt="SemakBelian" /></div>
+      <aside className={`side${menu ? ' open' : ''}`}>
+        <div className="brand"><img src="/semakbelian-logo.png" alt="SemakBelian" />
+          <button className="menu-toggle" aria-expanded={menu} aria-controls="side-menu" onClick={() => setMenu(!menu)}>
+            {menu ? 'Close' : waiting ? `Menu (${waiting} to review)` : 'Menu'}</button></div>
+        <div id="side-menu" className="side-menu">
         <div className="org"><b>{session.authRequired ? session.workspace : 'Demo workspace'}</b>{session.authRequired ? 'Finance workspace' : 'Data is cleared when the server restarts'}</div>
         <nav className="nav" aria-label="Main">{link('/', 'dashboard', 'Dashboard')}</nav>
         <nav className="nav" aria-label="Procurement"><h4>Procurement</h4>
@@ -141,6 +146,7 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
           {actor.kind === 'demo'
             ? <button className="linkish" onClick={onSignIn}>Sign in with an account</button>
             : <button className="linkish" onClick={signOut}>Sign out</button>}
+        </div>
         </div>
       </aside>
       <main>{page}</main>

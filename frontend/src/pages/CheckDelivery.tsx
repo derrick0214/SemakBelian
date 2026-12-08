@@ -20,7 +20,7 @@ function Slot({ role, file, onFile, onDrop }: { role: DocumentRole; file?: File;
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   return (
-    <div className={`slot ${file ? `paper ${role}` : `empty ${role}${over ? ' over' : ''}`}`}
+    <div className={`slot ${file ? `paper ${role}` : `vacant ${role}${over ? ' over' : ''}`}`}
       onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
       onDrop={(e) => { e.preventDefault(); setOver(false); onFile(e.dataTransfer.files[0]); }}>
       <h3>{role === 'do' ? 'Signed delivery order' : ROLE_NAMES[role]}</h3>
@@ -79,8 +79,8 @@ export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (pa
                   {own.length > 1 && <option value="">Choose your branch</option>}
                   {own.map((b) => <option key={b} value={b}>{b}</option>)}
                 </select></label>
-              ) : <label className="field">Branch{!persistent && <span className="opt"> (optional in the demo)</span>}<input value={branchId} onChange={(e) => setBranchId(e.target.value)} maxLength={80} placeholder="Subang" /></label>}
-              {<label className="field">Supplier{!persistent && <span className="opt"> (optional in the demo)</span>}<input value={supplierId} onChange={(e) => setSupplierId(e.target.value)} maxLength={80} placeholder="ABC Supplies" /></label>}
+              ) : <label className="field"><span>Branch{!persistent && <span className="opt"> (optional in the demo)</span>}</span><input value={branchId} onChange={(e) => setBranchId(e.target.value)} maxLength={80} placeholder="Subang" /></label>}
+              {<label className="field"><span>Supplier{!persistent && <span className="opt"> (optional in the demo)</span>}</span><input value={supplierId} onChange={(e) => setSupplierId(e.target.value)} maxLength={80} placeholder="ABC Supplies" /></label>}
             </div>
           )}
           <div className="slots">
