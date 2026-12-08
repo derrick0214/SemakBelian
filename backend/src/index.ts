@@ -2,6 +2,7 @@ import express from 'express';
 import type { ErrorRequestHandler } from 'express';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import reconciliationsRouter from './routes/reconciliations.js';
 import { migrate, openDatabase } from './services/database.service.js';
@@ -75,8 +76,27 @@ app.use('/api/v1', (_req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint', requestId: res.locals.requestId } });
 });
 
-const frontend = resolve(process.env.FRONTEND_DIST ?? '../frontend/dist');
-if (existsSync(resolve(frontend, 'index.html'))) app.use(express.static(frontend));
+// Find the built web app whichever folder the server was started from: FRONTEND_DIST if set,
+// otherwise next to this file (compiled dist/backend/src or tsx src), then relative to the working folder.
+const frontendCandidates = [
+  process.env.FRONTEND_DIST,
+  fileURLToPath(new URL('../../../../frontend/dist', import.meta.url)),
+  fileURLToPath(new URL('../../frontend/dist', import.meta.url)),
+  resolve('../frontend/dist'),
+  resolve('frontend/dist'),
+].filter((path): path is string => Boolean(path));
+const frontend = frontendCandidates.find((path) => existsSync(resolve(path, 'index.html')));
+if (frontend) {
+  app.use(express.static(frontend));
+} else {
+  console.warn('The web app is not built, so only the API is served. Run "npm run build" in the project folder, then start again.');
+  app.get('/', (_req, res) => {
+    res.status(503).type('html').send('<!doctype html><meta charset="utf-8"><title>SemakBelian</title>' +
+      '<body style="font:16px system-ui;max-width:40em;margin:10vh auto;padding:0 20px;color:#1F2A44">' +
+      '<h1>The web app has not been built yet</h1><p>The server is running, but the page files are missing. ' +
+      'Stop the server, run <code>npm run build</code> in the SemakBelian folder, check it ends without errors, then start the server again.</p>');
+  });
+}
 
 const sendError: ErrorRequestHandler = (err, _req, res, next) => {
   if (res.headersSent) return next(err);
