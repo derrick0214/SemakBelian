@@ -42,7 +42,7 @@ function SignIn({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [error, setError] = useState('');
   return (
     <main className="signin">
-      <div className="brand"><span className="seal">SB</span>SemakBelian</div>
+      <div className="brand"><img src="/semakbelian-logo.png" alt="SemakBelian" /></div>
       <h1>Sign in to your workspace</h1>
       <p className="lede">Use the workspace token your administrator gave you.</p>
       <form onSubmit={async (event) => {
@@ -89,7 +89,7 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
   return (
     <div className="app">
       <aside className="side">
-        <div className="brand"><span className="seal">SB</span>SemakBelian</div>
+        <div className="brand"><img src="/semakbelian-logo.png" alt="SemakBelian" /></div>
         <div className="org"><b>{session.authRequired ? session.workspace : 'Demo workspace'}</b>{session.authRequired ? 'Finance workspace' : 'Data is cleared when the server restarts'}</div>
         <nav className="nav" aria-label="Main">{link('/', 'dashboard', 'Dashboard')}</nav>
         <nav className="nav" aria-label="Procurement"><h4>Procurement</h4>

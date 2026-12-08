@@ -58,15 +58,19 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
         </div>
 
         <div className="aside">
+          {records.length === 0 ? (
+            <section className="month"><h2>Your checks</h2><p className="soft small">Totals appear here after your first check.</p></section>
+          ) : (
           <section className="month">
-            <h2>{records.length === 1 ? 'Your last check' : `Your last ${records.length} checks`}</h2>
-            <div className="ruled">
-              <div className="r"><span>Invoices checked</span><span>{records.length}</span></div>
-              <div className="r"><span>Invoiced</span><span>{money(sum(records.map((r) => r.invoiceTotal)))}</span></div>
-              <div className="r"><span>Did not match the PO or DO</span><span className="red">{money(differences)}</span></div>
-            </div>
-            <div className="r total"><span>Not paid because you held it</span><span>{money(held)}</span></div>
-          </section>
+              <h2>{records.length === 1 ? 'Your last check' : `Your last ${records.length} checks`}</h2>
+              <div className="ruled">
+                <div className="r"><span>Invoices checked</span><span>{records.length}</span></div>
+                <div className="r"><span>Invoiced</span><span>{money(sum(records.map((r) => r.invoiceTotal)))}</span></div>
+                <div className="r"><span>Did not match the PO or DO</span><span className="red">{money(differences)}</span></div>
+              </div>
+              <div className="r total"><span>Not paid because you held it</span><span>{money(held)}</span></div>
+            </section>
+          )}
 
           <section>
             <h2>Approved prices</h2>
