@@ -59,7 +59,7 @@ export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (pa
   const start = async () => {
     setBusy(true); setError('');
     try {
-      const res = await uploadDocuments(files, persistent ? { branchId, supplierId } : own ? { branchId, supplierId: '' } : undefined);
+      const res = await uploadDocuments(files, { branchId: branchId.trim(), supplierId: supplierId.trim() });
       go('/r/' + res.reconciliationId);
     } catch (e) {
       setError((e as Error).message);
@@ -72,15 +72,15 @@ export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (pa
       <p className="lede">Add the purchase order, the signed delivery order and the supplier's invoice for one purchase. SemakBelian reads all three, matches each line and shows you anything that does not add up.</p>
       <div className="two-cols upload-cols">
         <div>
-          {(persistent || own) && (
+          {(
             <div className="fields">
               {own ? (
                 <label className="field">Branch<select value={branchId} onChange={(e) => setBranchId(e.target.value)} aria-label="Branch">
                   {own.length > 1 && <option value="">Choose your branch</option>}
                   {own.map((b) => <option key={b} value={b}>{b}</option>)}
                 </select></label>
-              ) : <label className="field">Branch<input value={branchId} onChange={(e) => setBranchId(e.target.value)} maxLength={80} placeholder="Subang" /></label>}
-              {persistent && <label className="field">Supplier<input value={supplierId} onChange={(e) => setSupplierId(e.target.value)} maxLength={80} placeholder="ABC Supplies" /></label>}
+              ) : <label className="field">Branch{!persistent && <span className="opt"> (optional in the demo)</span>}<input value={branchId} onChange={(e) => setBranchId(e.target.value)} maxLength={80} placeholder="Subang" /></label>}
+              {<label className="field">Supplier{!persistent && <span className="opt"> (optional in the demo)</span>}<input value={supplierId} onChange={(e) => setSupplierId(e.target.value)} maxLength={80} placeholder="ABC Supplies" /></label>}
             </div>
           )}
           <div className="slots">

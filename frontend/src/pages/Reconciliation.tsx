@@ -119,6 +119,33 @@ function Extras({ detail }: { detail: ReconciliationDetail }) {
   );
 }
 
+const DUPLICATE_REASON = {
+  same_number: 'has the same invoice number',
+  similar_number: 'has almost the same invoice number',
+  same_total_and_date: 'has the same total and invoice date',
+} as const;
+
+/** Other checks of this supplier that may be the same invoice. A warning; only a second approval of one number is refused. */
+function Duplicates({ detail }: { detail: ReconciliationDetail }) {
+  const list = detail.duplicateWarnings ?? [];
+  if (!list.length) return null;
+  const approved = list.some((w) => w.reason === 'same_number' && w.status === 'approved');
+  return (
+    <div className="dup-warn" role="note">
+      <b>{approved ? 'This invoice number is already approved. It cannot be paid twice.' : 'This may be an invoice you have already checked.'}</b>
+      <ul>
+        {list.map((w) => (
+          <li key={w.reconciliationId}>
+            <a href={'#/r/' + w.reconciliationId}>{w.invoiceNumber ?? 'An invoice'}</a> from the {w.branchId} branch {DUPLICATE_REASON[w.reason]}
+            {w.reason === 'same_total_and_date' && w.invoiceTotal ? ` (${money(w.invoiceTotal)}, ${w.invoiceDate})` : ''}. <Status status={w.status} />
+          </li>
+        ))}
+      </ul>
+      <span className="soft small">Check with the supplier before you approve. A resent invoice or a statement copy is not a new charge.</span>
+    </div>
+  );
+}
+
 function sumLines(lines: DocumentLine[]) {
   const sen = lines.reduce((t, l) => t + (l.netAmount ? Math.round(Number(l.netAmount) * 100) : 0), 0);
   const s = String(sen).padStart(3, '0');
@@ -346,6 +373,7 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
       <h1 className="rec-title">{headline(detail)}</h1>
       <div className="meta-row"><Status status={detail.status} /><span>{detail.branchId} branch</span><span>Checked {new Date(detail.createdAt).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
       {error && <div style={{ marginTop: 12 }}><ErrorBox message={error} /></div>}
+      <Duplicates detail={detail} />
 
       <div className="rec-body">
         <div>

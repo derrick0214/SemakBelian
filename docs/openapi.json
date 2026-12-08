@@ -1869,6 +1869,95 @@
           }
         }
       }
+    },
+    "/intelligence/branch-prices": {
+      "get": {
+        "operationId": "getBranchPrices",
+        "summary": "Compare each product's latest approved price across branches, with estimated and actual savings",
+        "description": "Only approved prices count. For each product and unit bought by two or more branches, the lowest latest price is the benchmark; a branch above it gets an estimated saving: the gap times what it bought in the 90 days up to the product's latest purchase. Estimates are not money saved. results is money actually recovered: credit notes on approved invoices, and overcharges on invoices still on hold.",
+        "responses": {
+          "200": {
+            "description": "Largest estimated saving first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "priceRuleVersion",
+                    "windowDays",
+                    "comparisons",
+                    "results"
+                  ],
+                  "properties": {
+                    "priceRuleVersion": {
+                      "type": "string"
+                    },
+                    "windowDays": {
+                      "type": "integer"
+                    },
+                    "comparisons": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BranchComparison"
+                      }
+                    },
+                    "results": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "creditNotes",
+                        "onHold"
+                      ],
+                      "properties": {
+                        "creditNotes": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "total",
+                            "invoices"
+                          ],
+                          "properties": {
+                            "total": {
+                              "type": "string",
+                              "pattern": "^-?\\d+(\\.\\d+)?$"
+                            },
+                            "invoices": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          }
+                        },
+                        "onHold": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "total",
+                            "invoices"
+                          ],
+                          "properties": {
+                            "total": {
+                              "type": "string",
+                              "pattern": "^-?\\d+(\\.\\d+)?$"
+                            },
+                            "invoices": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2984,6 +3073,14 @@
               "type": "string"
             },
             "description": "What must be resolved before approval, from the current audit run."
+          },
+          "duplicateWarnings": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/DuplicateWarning"
+            },
+            "description": "Up to 5 other checks of the same supplier that may be this invoice, newest first. A branch manager sees only those in their branches."
           }
         }
       },
@@ -3811,6 +3908,170 @@
             "items": {
               "$ref": "#/components/schemas/Person"
             }
+          }
+        }
+      },
+      "DuplicateWarning": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Another check in this workspace that may be the same supplier invoice. A warning only; approving one invoice number twice is refused with DUPLICATE_INVOICE.",
+        "required": [
+          "reconciliationId",
+          "reason",
+          "status",
+          "invoiceNumber",
+          "invoiceDate",
+          "invoiceTotal",
+          "branchId",
+          "createdAt"
+        ],
+        "properties": {
+          "reconciliationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "same_number",
+              "similar_number",
+              "same_total_and_date"
+            ],
+            "description": "same_number: the same invoice number from the same supplier. similar_number: the same apart from punctuation, spaces, case or leading zeros. same_total_and_date: another number with the same total and invoice date."
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "invoiceNumber": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoiceDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoiceTotal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branchId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BranchPrice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "branchId",
+          "supplierId",
+          "latestPrice",
+          "purchaseDate",
+          "windowQuantity",
+          "estimatedSaving"
+        ],
+        "properties": {
+          "branchId": {
+            "type": "string"
+          },
+          "supplierId": {
+            "type": "string"
+          },
+          "latestPrice": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "purchaseDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "windowQuantity": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "What this branch bought in the window."
+          },
+          "estimatedSaving": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "(latestPrice \u2212 lowestPrice) \u00d7 windowQuantity. 0.00 for the cheapest branch."
+          }
+        }
+      },
+      "BranchComparison": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "productKey",
+          "unit",
+          "lowestPrice",
+          "lowestBranchId",
+          "spreadPct",
+          "windowStart",
+          "windowEnd",
+          "branches",
+          "estimatedSaving"
+        ],
+        "properties": {
+          "productKey": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "lowestPrice": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "lowestBranchId": {
+            "type": "string"
+          },
+          "spreadPct": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "description": "Highest branch price over the lowest, in percent."
+          },
+          "windowStart": {
+            "type": "string",
+            "format": "date"
+          },
+          "windowEnd": {
+            "type": "string",
+            "format": "date"
+          },
+          "branches": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/BranchPrice"
+            },
+            "description": "Cheapest first."
+          },
+          "estimatedSaving": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
           }
         }
       }

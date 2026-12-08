@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
-import { fetchAgentRuns, fetchPriceHistory, type AgentRun, type PriceHistoryResponse } from '../services/api';
+import { fetchAgentRuns, fetchBranchPrices, fetchPriceHistory, type AgentRun, type BranchPricesResponse, type PriceHistoryResponse } from '../services/api';
 import { InsightsPanel } from '../components/AiPanels';
 import { ErrorBox, money } from '../ui';
 import './pages.css';
 
 export function Prices({ aiInsights }: { aiInsights: boolean }) {
   const [data, setData] = useState<PriceHistoryResponse | null>(null);
+  const [branches, setBranches] = useState<BranchPricesResponse | null>(null);
   const [error, setError] = useState('');
-  useEffect(() => { fetchPriceHistory().then(setData).catch((e: Error) => setError(e.message)); }, []);
+  useEffect(() => {
+    fetchPriceHistory().then(setData).catch((e: Error) => setError(e.message));
+    fetchBranchPrices().then(setBranches).catch(() => undefined);
+  }, []);
   if (error) return <ErrorBox message={error} />;
   if (!data) return <p className="soft">Loading…</p>;
   const c = data.latestComparison;
@@ -18,6 +22,7 @@ export function Prices({ aiInsights }: { aiInsights: boolean }) {
       <p className="lede">Prices from invoices you approved, and only those. A held or disputed invoice never changes this history.</p>
       <div className="two-cols">
         <div>
+          {branches && <BranchPrices data={branches} />}
           <h2>Approved prices</h2>
           {rows.length === 0 ? <p className="empty">Approve an invoice and its prices appear here.</p> : (
             <table>
@@ -45,6 +50,49 @@ export function Prices({ aiInsights }: { aiInsights: boolean }) {
         </div>
       </div>
     </>
+  );
+}
+
+/** Estimated savings across branches, kept apart from money the checks actually recovered. */
+function BranchPrices({ data }: { data: BranchPricesResponse }) {
+  const estimate = data.comparisons.reduce((sen, c) => sen + Math.round(Number(c.estimatedSaving) * 100), 0);
+  const { creditNotes, onHold } = data.results;
+  const differ = data.comparisons.filter((c) => Number(c.spreadPct) > 0);
+  const same = data.comparisons.length - differ.length;
+  return (
+    <section className="branch-prices">
+      <div className="savings">
+        <div>
+          <span className="small soft">Estimated, if every branch paid the lowest price</span>
+          <b>{money((estimate / 100).toFixed(2))}</b>
+          <span className="small soft">Over the last {data.windowDays} days of each product. Not money saved yet.</span>
+        </div>
+        <div>
+          <span className="small soft">Recovered by your checks</span>
+          <b className="green">{money(creditNotes.total)}</b>
+          <span className="small soft">Credit notes on {creditNotes.invoices} approved invoice{creditNotes.invoices === 1 ? '' : 's'}{Number(onHold.total) > 0 ? `; ${money(onHold.total)} more held on ${onHold.invoices} invoice${onHold.invoices === 1 ? '' : 's'}` : ''}.</span>
+        </div>
+      </div>
+      <h2>Across branches</h2>
+      {differ.length === 0 ? <p className="soft small">{same ? `${same} product${same === 1 ? ' costs' : 's cost'} the same in every branch that buys ${same === 1 ? 'it' : 'them'}.`
+        : 'Shows here once two branches have approved prices for the same product and unit.'}</p> : (
+        <table>
+          <thead><tr><th>Product</th><th>Branch</th><th>Supplier</th><th style={{ textAlign: 'right' }}>Latest price</th><th style={{ textAlign: 'right' }}>Bought</th><th style={{ textAlign: 'right' }}>Estimated saving</th></tr></thead>
+          <tbody>{differ.flatMap((c) => c.branches.map((b, i) => (
+            <tr key={c.productKey + c.unit + b.branchId} className={i === 0 ? 'first' : ''}>
+              <td>{i === 0 ? <><b>{c.productKey}</b><span className="soft small"> {c.spreadPct}% apart</span></> : ''}</td>
+              <td>{b.branchId}{b.branchId === c.lowestBranchId && <span className="badge ok"> lowest</span>}</td>
+              <td>{b.supplierId}</td>
+              <td style={{ textAlign: 'right' }}>{money(b.latestPrice)} / {c.unit}</td>
+              <td style={{ textAlign: 'right' }}>{b.windowQuantity} {c.unit}</td>
+              <td style={{ textAlign: 'right' }} className={Number(b.estimatedSaving) > 0 ? 'red' : 'soft'}>{Number(b.estimatedSaving) > 0 ? money(b.estimatedSaving) : '—'}</td>
+            </tr>
+          )))}</tbody>
+        </table>
+      )}
+      {differ.length > 0 && same > 0 && <p className="soft small">{same} other product{same === 1 ? ' costs' : 's cost'} the same in every branch.</p>}
+      <p className="soft small note-line">A lower price may come from another supplier, pack size or a one-off offer. Ask before you switch.</p>
+    </section>
   );
 }
 

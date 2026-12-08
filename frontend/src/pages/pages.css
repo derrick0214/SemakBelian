@@ -182,3 +182,17 @@ details.fix .corrections { padding-bottom: 18px; }
 .extras .copy .ln { grid-template-columns: 1fr auto; }
 .find .credited { font-size: 13px; color: var(--green); margin-top: 4px; }
 .tally .credit span:last-child::before { content: "less "; color: var(--ink-soft); font-size: 13px; }
+
+/* Possible duplicate invoice */
+.dup-warn { margin-top: 14px; border-left: 3px solid var(--amber); background: rgba(138,101,0,.08); padding: 10px 14px; font-size: 14px; display: grid; gap: 4px; }
+.dup-warn ul { margin: 2px 0; padding-left: 18px; }
+.dup-warn li .state { margin-left: 6px; }
+
+/* Branch prices */
+.branch-prices { margin-bottom: 26px; }
+.savings { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 20px; }
+.savings > div { display: grid; gap: 2px; border-top: 1.5px solid var(--ink); padding-top: 8px; }
+.savings b { font-size: 26px; font-weight: 800; }
+.savings b.green { color: var(--green); }
+.branch-prices tr.first td { border-top: 1.5px solid var(--rule); }
+.field .opt { font-weight: 500; }

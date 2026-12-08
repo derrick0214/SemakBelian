@@ -39,6 +39,23 @@ export function normaliseInvoiceNumber(value: string) {
   return value.trim().toUpperCase();
 }
 
+/** Ignores punctuation, spaces, case and leading zeros: INV-01001, inv 1001 and INV1001 are alike. */
+export function looseInvoiceNumber(value: string) {
+  // Letter and digit groups, digits without leading zeros; 2026-001 and 2026/1 match, 20261 does not.
+  return (value.toUpperCase().match(/[A-Z]+|\d+/g) ?? []).map((part) => (/^\d/.test(part) ? part.replace(/^0+(?=\d)/, '') : part)).join('|');
+}
+
+export interface DuplicateWarning {
+  reconciliationId: string;
+  reason: 'same_number' | 'similar_number' | 'same_total_and_date';
+  status: StoredReconciliation['status'];
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  invoiceTotal: string | null;
+  branchId: string;
+  createdAt: string;
+}
+
 interface Loaded {
   rec: StoredReconciliation;
   lockVersion: number;
@@ -132,6 +149,52 @@ export class Workspace {
        where k.org_id = $1 and lower(s.supplier_code) = lower($2) and k.normalized_invoice_number = $3 and k.reconciliation_id <> $4`,
       [this.orgId, supplierCode.trim(), normaliseInvoiceNumber(invoiceNumber), exceptId]);
     return rows.length > 0;
+  }
+
+  /**
+   * Other checks in this workspace that may be the same supplier invoice: the same number, a number
+   * that differs only in punctuation, spaces, case or leading zeros, or a different number with the
+   * same total and date. A warning only; approving the same number twice is blocked elsewhere.
+   */
+  async duplicateWarnings(rec: StoredReconciliation): Promise<DuplicateWarning[]> {
+    const number = rec.extraction.invoice?.documentNumber ?? null;
+    const total = rec.snapshot?.invoiceTotal ?? null;
+    const date = rec.extraction.invoice?.documentDate ?? null;
+    if (!number && !(total && date)) return [];
+    const { rows } = await this.db.query<{ id: string; status: StoredReconciliation['status']; created_at: Date; branch_code: string;
+      invoice_number: string | null; invoice_date: string | null; invoice_total: string | null }>(
+      `select r.reconciliation_id id, r.status, r.created_at, r.branch_code, d.document_number invoice_number, d.document_date invoice_date,
+              r.current_snapshot->>'invoiceTotal' invoice_total
+       from reconciliations r join documents d on d.reconciliation_id = r.reconciliation_id and d.role = 'invoice'
+       where r.org_id = $1 and lower(r.supplier_code) = lower($2) and r.reconciliation_id <> $3
+         and ($4::text[] is null or lower(r.branch_code) = any($4::text[]))
+       order by r.created_at desc limit 500`,
+      [this.orgId, rec.supplierId.trim(), rec.id, this.actor.branches?.map((b) => b.toLowerCase()) ?? null]);
+    const warnings: DuplicateWarning[] = [];
+    for (const r of rows) {
+      let reason: DuplicateWarning['reason'] | null = null;
+      if (number && r.invoice_number && normaliseInvoiceNumber(r.invoice_number) === normaliseInvoiceNumber(number)) reason = 'same_number';
+      else if (number && r.invoice_number && looseInvoiceNumber(r.invoice_number) === looseInvoiceNumber(number)) reason = 'similar_number';
+      else if (total && date && Number(total) > 0 && r.invoice_total === total && r.invoice_date === date) reason = 'same_total_and_date';
+      if (reason) warnings.push({ reconciliationId: r.id, reason, status: r.status, invoiceNumber: r.invoice_number, invoiceDate: r.invoice_date,
+        invoiceTotal: r.invoice_total, branchId: r.branch_code, createdAt: iso(r.created_at) });
+      if (warnings.length === 5) break;
+    }
+    return warnings;
+  }
+
+  /** Money the checks recovered: credit notes on approved invoices, and overcharges on invoices still held. */
+  async results() {
+    const { rows } = await this.db.query<{ credit_total: string | null; credit_count: string; held_total: string | null; held_count: string }>(
+      `select sum((current_snapshot->>'creditTotal')::numeric) filter (where status = 'approved' and current_snapshot ? 'creditTotal')::text credit_total,
+              count(*) filter (where status = 'approved' and current_snapshot ? 'creditTotal')::text credit_count,
+              sum((current_snapshot->>'netDifference')::numeric) filter (where status = 'on_hold' and (current_snapshot->>'netDifference')::numeric > 0)::text held_total,
+              count(*) filter (where status = 'on_hold' and (current_snapshot->>'netDifference')::numeric > 0)::text held_count
+       from reconciliations where org_id = $1 and ($2::text[] is null or lower(branch_code) = any($2::text[]))`,
+      [this.orgId, this.actor.branches?.map((b) => b.toLowerCase()) ?? null]);
+    const r = rows[0];
+    const fixed = (v: string | null) => (v === null ? '0.00' : Number(v).toFixed(2));
+    return { creditNotes: { total: fixed(r.credit_total), invoices: Number(r.credit_count) }, onHold: { total: fixed(r.held_total), invoices: Number(r.held_count) } };
   }
 
   addTask(task: AgentTask) {

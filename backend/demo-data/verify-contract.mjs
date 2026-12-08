@@ -514,6 +514,48 @@ try {
   assert.equal(splitApproved.status, 'approved');
   pass('two delivery orders add up, a return note subtracts, a credit note settles the difference → approved without an explanation');
 
+  // Duplicate-invoice warnings and prices across branches (workspace B)
+  const dupA = (await call('POST', '/reconciliations', { tenant: B, form: uploadForm({ invoiceNumber: 'INV-4001' }), expect: 202 })).data;
+  const dupB = (await call('POST', '/reconciliations', { tenant: B, form: uploadForm({ invoiceNumber: 'INV-4001' }), expect: 202 })).data;
+  const dupC = (await call('POST', '/reconciliations', { tenant: B, form: uploadForm({ invoiceNumber: 'INV/4001' }), expect: 202 })).data;
+  const warningsOf = async (id) => (await call('GET', '/reconciliations/' + id, { tenant: B, expect: 200 })).data.duplicateWarnings;
+  assert.deepEqual((await warningsOf(dupC.reconciliationId)).map((w) => [w.reconciliationId, w.reason]),
+    [[dupB.reconciliationId, 'similar_number'], [dupA.reconciliationId, 'similar_number']]);
+  const warningsA = await warningsOf(dupA.reconciliationId);
+  assert.deepEqual(warningsA.map((w) => [w.reconciliationId, w.reason, w.invoiceNumber]), [[dupC.reconciliationId, 'similar_number', 'INV/4001'], [dupB.reconciliationId, 'same_number', 'INV-4001']]);
+  // A different number with the same total and date (every INV-1001 copy has the same lines and date).
+  const sameTotal = (await call('POST', '/reconciliations', { tenant: B, form: uploadForm({ invoiceNumber: 'INV-9999' }), expect: 202 })).data;
+  const totalWarnings = await warningsOf(sameTotal.reconciliationId);
+  assert.ok(totalWarnings.length > 0 && totalWarnings.every((w) => w.reason === 'same_total_and_date' && w.invoiceTotal === '1160.00'), JSON.stringify(totalWarnings));
+  assert.deepEqual(await warningsOf(splitUpload.reconciliationId), []);
+  await call('GET', '/reconciliations/' + dupA.reconciliationId, { tenant: A, expect: 404, code: 'NOT_FOUND' });
+  pass('duplicate warnings: same number, a number that differs only in punctuation, same total and date; other workspaces never see them');
+
+  const pricesBefore = (await call('GET', '/intelligence/branch-prices', { tenant: B, expect: 200 })).data;
+  assert.deepEqual(pricesBefore.comparisons, [], 'one branch so far');
+  assert.deepEqual(pricesBefore.results.creditNotes, { total: '80.00', invoices: 1 }, 'the approved split delivery carried an RM80 credit note');
+  // Branch two buys the oil at RM38: PO at RM40, the invoice at RM38 (a discount), approved with an explanation.
+  const cheaper = uploadForm({ invoiceNumber: 'INV-5001' });
+  cheaper.set('branchId', 'branch-two');
+  const invoiceBytes = Buffer.from(pdfs['INV-1001.pdf'].toString('latin1').replace('20 CTN RM45.00 RM900.00', '18 CTN RM38.00 RM684.00').replace('INV-1001', 'INV-5001'), 'latin1');
+  cheaper.set('invoice', new Blob([invoiceBytes], { type: 'application/pdf' }), 'INV-5001.pdf');
+  const cheap = (await call('POST', '/reconciliations', { tenant: B, form: cheaper, expect: 202 })).data;
+  const cheapAudit = (await call('POST', `/reconciliations/${cheap.reconciliationId}/reconcile`, { tenant: B, expect: 200 })).data;
+  assert.deepEqual(cheapAudit.findings.map((f) => [f.type, f.amount]), [['PRICE_MISMATCH', '-36.00']]);
+  await call('POST', `/reconciliations/${cheap.reconciliationId}/reviews`, { tenant: B, body: { expectedRevision: cheapAudit.revision, auditRunId: cheapAudit.auditRunId,
+    decision: 'approve', reviewedBy: 'Contract reviewer', receiptConfirmed: true, note: 'Agreed promotion price',
+    findingDecisions: [{ type: 'PRICE_MISMATCH', productKey: 'Cooking Oil 5L', status: 'explained', note: 'Agreed promotion price' }] }, expect: 200 });
+  const pricesAfter = (await call('GET', '/intelligence/branch-prices', { tenant: B, expect: 200 })).data;
+  const oil = pricesAfter.comparisons.find((c) => c.productKey === 'Cooking Oil 5L');
+  assert.equal(oil.lowestBranchId, 'branch-two');
+  assert.equal(oil.lowestPrice, '38.00');
+  const dearer = oil.branches.find((b) => b.branchId === 'branch-one');
+  assert.equal(dearer.latestPrice, '40.00');
+  assert.equal(dearer.estimatedSaving, (2 * Number(dearer.windowQuantity)).toFixed(2));
+  assert.equal(oil.estimatedSaving, dearer.estimatedSaving);
+  assert.deepEqual((await call('GET', '/intelligence/branch-prices', { tenant: C, expect: 200 })).data.comparisons, [], 'C has no approved prices');
+  pass('branch prices: RM38 at branch two against RM40 at branch one gives an estimated saving; credit notes on approved invoices are counted separately');
+
   // Personal accounts and roles (workspace C, signed in by its workspace token as the owner)
   const cookieOf = (res) => res.headers.getSetCookie().map((c) => c.split(';')[0]).find((c) => c.startsWith('semak_session=') && c.length > 20);
   const as = (cookie) => ({ headers: { Cookie: cookie } });

@@ -178,6 +178,39 @@ export interface PriceHistoryResponse {
   latestComparison: PriceComparison | null;
 }
 
+export interface DuplicateWarning {
+  reconciliationId: string;
+  reason: 'same_number' | 'similar_number' | 'same_total_and_date';
+  status: string;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  invoiceTotal: string | null;
+  branchId: string;
+  createdAt: string;
+}
+
+export interface BranchComparison {
+  productKey: string;
+  unit: string;
+  lowestPrice: string;
+  lowestBranchId: string;
+  spreadPct: string;
+  windowStart: string;
+  windowEnd: string;
+  branches: Array<{ branchId: string; supplierId: string; latestPrice: string; purchaseDate: string; windowQuantity: string; estimatedSaving: string }>;
+  estimatedSaving: string;
+}
+
+export interface BranchPricesResponse {
+  windowDays: number;
+  comparisons: BranchComparison[];
+  results: { creditNotes: { total: string; invoices: number }; onHold: { total: string; invoices: number } };
+}
+
+export async function fetchBranchPrices(): Promise<BranchPricesResponse> {
+  return handle(await fetch(`${BASE}/intelligence/branch-prices`));
+}
+
 export async function fetchPriceHistory(): Promise<PriceHistoryResponse> {
   return handle(await fetch(`${BASE}/intelligence/price-history`));
 }
@@ -222,6 +255,7 @@ export interface ReconciliationDetail {
   createdAt: string;
   findings?: InvestigatedFinding[];
   blockers?: string[];
+  duplicateWarnings?: DuplicateWarning[];
   review?: { decision: 'approve' | 'hold'; reviewedBy: string; reviewedByUserId?: string; decidedAt: string; note?: string; findingDecisions: Array<{ type: string; productKey: string; status: string; note?: string }> } | null;
 }
 

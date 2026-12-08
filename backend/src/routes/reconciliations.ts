@@ -17,6 +17,7 @@ import { startTask, logTool, finishTask, listTasks } from '../services/agent-tas
 import { idempotent } from '../services/idempotency.service.js';
 import { chatJson, ilmuConfig, IlmuError } from '../services/ilmu.service.js';
 import { suggestPairings } from '../agents/document.pairing.js';
+import { BRANCH_WINDOW_DAYS, compareBranches } from '../agents/intelligence.branches.js';
 import { LANGUAGES, narrativePrompt, narrativeSystemPrompt, NarrativeRejected, validateNarrative, type Language } from '../agents/audit.narrative.js';
 import { insightsPrompt, insightsSystemPrompt, InsightsRejected, priceFacts, validateInsights } from '../agents/intelligence.insights.js';
 import type { AgentType } from '../services/agent-task-log.service.js';
@@ -264,6 +265,7 @@ router.get('/reconciliations/:id', async (req, res) => {
     findings: rec.investigatedFindings,
     blockers: rec.blockers,
     createdAt: rec.createdAt,
+    duplicateWarnings: await workspace().duplicateWarnings(rec),
   });
 });
 
@@ -657,6 +659,19 @@ router.get('/intelligence/price-history', async (_req, res) => {
   }, null);
   const comparison = latest ? comparePrices(latest, priceHistory.filter((o) => o.observationId !== latest.observationId)) : null;
   res.json({ priceRuleVersion: PRICE_RULE_VERSION, observations: priceHistory, latestComparison: comparison });
+});
+
+// GET /intelligence/branch-prices — the same product's latest approved price per branch, with an
+// estimated saving at the lowest branch price, beside what the checks actually recovered.
+router.get('/intelligence/branch-prices', async (_req, res) => {
+  const ws = workspace();
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({
+    priceRuleVersion: PRICE_RULE_VERSION,
+    windowDays: BRANCH_WINDOW_DAYS,
+    comparisons: compareBranches(await ws.priceHistory()),
+    results: await ws.results(),
+  });
 });
 
 // POST /intelligence/insights — Intelligence Agent writes purchasing analysis and negotiation points
