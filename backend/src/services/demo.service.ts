@@ -14,6 +14,9 @@ import { insertPrice, organisation } from './workspace.service.js';
 
 export const DEMO_KEY = 'demo';
 const RESET_KEY = 'demo.last_reset';
+const SAMPLES_KEY = 'demo.samples';
+/** Raise when the sample checks change, so a deploy refills an existing demo at once instead of at the next 03:00. */
+export const SAMPLES_VERSION = '2';
 /** 03:00 in Malaysia (UTC+8, no daylight saving) is 19:00 UTC the day before. */
 const RESET_HOUR_UTC = 19;
 
@@ -25,8 +28,10 @@ export function lastResetMoment(now: Date) {
 }
 
 export async function demoResetDue(db: Database, now = new Date()) {
-  const { rows } = await db.query<{ value: string }>('select value from app_state where key = $1', [RESET_KEY]);
-  return !rows[0] || new Date(rows[0].value) < lastResetMoment(now);
+  const { rows } = await db.query<{ key: string; value: string }>('select key, value from app_state where key in ($1, $2)', [RESET_KEY, SAMPLES_KEY]);
+  const value = (key: string) => rows.find((r) => r.key === key)?.value;
+  const last = value(RESET_KEY);
+  return !last || new Date(last) < lastResetMoment(now) || value(SAMPLES_KEY) !== SAMPLES_VERSION;
 }
 
 /** Deletes everything in the demo workspace: checks, files, prices, agent runs, people and sessions. */
@@ -45,8 +50,10 @@ export async function emptyDemo(db: Database, now = new Date()) {
     await sql.query(`delete from users where user_id in (${people})`, [orgId]);
     await sql.query('delete from branches where org_id = $1', [orgId]);
     await sql.query('delete from suppliers where org_id = $1', [orgId]);
-    await sql.query(`insert into app_state (key, value) values ($1, $2)
-      on conflict (key) do update set value = excluded.value, updated_at = now()`, [RESET_KEY, now.toISOString()]);
+    for (const [key, value] of [[RESET_KEY, now.toISOString()], [SAMPLES_KEY, SAMPLES_VERSION]]) {
+      await sql.query(`insert into app_state (key, value) values ($1, $2)
+        on conflict (key) do update set value = excluded.value, updated_at = now()`, [key, value]);
+    }
   });
 }
 

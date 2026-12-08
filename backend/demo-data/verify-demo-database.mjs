@@ -92,6 +92,15 @@ try {
   const last = await db.query(`select value from app_state where key = 'demo.last_reset'`);
   assert.ok(Date.now() - new Date(last.rows[0].value).getTime() < 60_000);
   pass('after 03:00 Malaysia time the demo is emptied and refilled; other workspaces are untouched');
+  await server.stop();
+
+  // Samples from an older version of the code are replaced at the next start, without waiting for 03:00.
+  await db.query(`update app_state set value = '1' where key = 'demo.samples'`);
+  server = await start();
+  for (let i = 0; i < 240 && !/Reset the demo workspace/.test(server.log()); i += 1) await wait(250);
+  assert.match(server.log(), /Reset the demo workspace/);
+  assert.equal((await db.query(`select value from app_state where key = 'demo.samples'`)).rows[0].value, '2');
+  pass('samples from an older version are replaced at the next start');
   console.log('Demo-on-database verification passed.');
 } finally {
   await server?.stop().catch(() => undefined);
