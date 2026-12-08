@@ -1,6 +1,42 @@
 # SemakBelian
 
-SemakBelian is a local procurement reconciliation prototype for Malaysian food and beverage businesses. It compares a purchase order, a delivery order and a supplier invoice, then lets finance review the evidence before approval.
+**SemakBelian** ("check the purchase" in Malay) helps Malaysian restaurants, cafés and other food and beverage businesses stop paying for goods they did not order or did not receive. It reads the purchase order, the signed delivery order and the supplier's invoice, matches them line by line, and shows finance exactly what to query before the invoice is paid. Three AI agents, built on the [ILMU API](https://docs.ilmu.ai) from YTL AI Labs, do the reading, checking and writing; fixed rules calculate every amount; finance makes the decision.
+
+- **Live demo:** https://semakbelian-submission.onrender.com/ (no sign-in; synthetic sample data, reset daily at 03:00 Malaysia time)
+- **Demo video:** https://derrick0214.github.io/SemakBelian-Submission/
+- **Hackathon submission:** [SUBMISSION.md](SUBMISSION.md)
+
+## Problem statement
+
+A restaurant receives supplier deliveries every day: cooking oil, rice, meat, vegetables, packaging. Each purchase leaves three documents behind. The purchase order says what was ordered and at what price. The delivery order, signed at the back door, says what actually arrived. The invoice says what the supplier wants to be paid.
+
+These three rarely get compared line by line. Invoices pile up, and the finance staff or owner who pays them is usually not the person who signed for the goods. The documents come as PDFs, scans and phone photos, in English, Bahasa Malaysia or Chinese, and the same product goes by different names: "Minyak Masak 5L" on the invoice, "Cooking Oil 5L" on the PO. Deliveries arrive in several trips, damaged goods are sent back, and credit notes arrive later. Checking all of that by hand is slow, so invoices are often paid as they are.
+
+So small differences get paid without anyone noticing: two cartons billed but never delivered, a unit price a few ringgit above what was agreed, an item nobody ordered, or the same invoice paid twice. Each one is small, but they repeat every day, across every supplier and every branch. Spreadsheet checks and accounting software don't fix it, because the hard part is getting the lines off three different documents and lining them up, not the arithmetic.
+
+## Solution
+
+SemakBelian does the three-way match for the business, and keeps a person in charge of every payment decision.
+
+1. **Upload** the PO, the signed DO and the invoice: PDFs, scans or a phone photo. Add a second or third DO, a return note or a credit note if the delivery needs it.
+2. **The Document Agent reads them.** Text PDFs are read directly; scans and photos are read by ILMU's vision model. When the supplier names a product differently, ILMU suggests the matching PO line, and finance confirms it.
+3. **The Audit Agent checks every line** with fixed, auditable rules, using exact decimal money. It separates *quantities not delivered* from *prices above the PO*, links each figure back to the page it was read from, and explains each difference. ILMU drafts a polite message to the supplier in English, Bahasa Malaysia or Chinese.
+4. **Finance decides.** Approve, or put on hold and send the message. An invoice cannot be approved until every difference is explained or settled by a credit note, and a supplier invoice number can be approved only once.
+5. **The Intelligence Agent learns from approved invoices only.** It builds a price history, compares the same product across branches, and writes purchasing and negotiation advice from those facts.
+
+In the demo, an invoice charges 20 cartons of cooking oil at RM45.00. The PO agreed RM40.00 and the signed DO shows 18 cartons. SemakBelian flags **RM180.00 to query**: RM90.00 for the 2 cartons that never arrived, and RM90.00 for the price above the PO.
+
+## Why use SemakBelian
+
+- **It catches money before it is paid.** Every check ends in a clear amount to query and where it comes from, not a vague warning.
+- **AI never sets an amount.** ILMU reads documents, pairs product names and writes explanations. Every figure comes from the rule engine. An AI draft that uses a number the rules did not calculate is rejected and never shown.
+- **Every number has evidence.** Each difference links back to the PO, DO and invoice lines it came from, and to the original file, so finance can show the supplier exactly what is wrong.
+- **Built for how Malaysian kitchens actually buy.** It handles phone photos, Bahasa Malaysia and Chinese documents, different product names, packaging conversions such as 1 CTN = 12 BTL, deliveries over several trips, returns and credit notes.
+- **Finance stays in control.** People decide; agents assist. Each person has their own account and role (admin, finance, branch manager), every decision is recorded under their name, and every agent step is logged.
+- **It stops repeat mistakes.** It warns when an invoice looks like one already checked, refuses to approve the same invoice number twice, and shows when another branch pays less for the same product. Estimated savings are kept apart from money actually recovered.
+- **Data stays close to home.** ILMU processes data in Malaysia, and each request asks ILMU not to keep the content (`X-ILMU-No-Capture`).
+
+**Status:** a working prototype. So far it has been tested only by our team with synthetic documents. Next, we plan a trial with a food and beverage operator using anonymised supplier documents.
 
 ## Development
 
