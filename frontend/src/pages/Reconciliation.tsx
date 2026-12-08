@@ -213,23 +213,98 @@ function Message({ detail }: { detail: ReconciliationDetail }) {
   );
 }
 
+/** The money: what the invoice asks, what the PO and signed DO support, and the difference split by cause. */
 function Tally({ detail }: { detail: ReconciliationDetail }) {
   const s = detail.snapshot;
   if (!s) return null;
   const over = positive(s.netDifference);
+  const settled = s.findings.length > 0 && !over;
   return (
-    <section className="tally">
-      <div className="t"><span>Invoice {detail.extraction.invoice?.documentNumber ?? ''}</span><span>{money(s.invoiceTotal)}</span></div>
-      {s.creditTotal !== undefined && <div className="t credit"><span>Credit note {detail.extraction.credit?.documentNumber ?? ''}</span><span>{money(s.creditTotal)}</span></div>}
-      <div className="t less"><span>PO and signed {detail.input?.do2Lines?.length || detail.input?.returnLines?.length ? 'DOs, after returns,' : 'DO'} support</span><span>{money(s.payableAmount)}</span></div>
-      <div className={`t sum${over ? '' : ' even'}`}><span>{over ? 'To query' : 'Difference'}</span><span>{money(s.netDifference)}</span></div>
+    <section className={`tally ${over ? 'over' : settled ? 'settled' : 'even'}`}>
+      <div className="head">{over ? 'Difference found' : s.findings.length ? 'Nothing left to pay extra' : 'Everything matches'}</div>
+      <div className="big">{money(s.netDifference)}</div>
       {over && (
-        <div className="of">
-          {positive(s.quantityDifferenceTotal) && <span><b>{money(s.quantityDifferenceTotal)}</b> for quantities not delivered</span>}
-          {positive(s.priceDifferenceTotal) && <span><b>{money(s.priceDifferenceTotal)}</b> from prices above the PO</span>}
+        <div className="split">
+          {positive(s.quantityDifferenceTotal) && <div><span>Quantity not delivered</span><b>{money(s.quantityDifferenceTotal)}</b></div>}
+          {positive(s.priceDifferenceTotal) && <div><span>Price above the PO</span><b>{money(s.priceDifferenceTotal)}</b></div>}
+          {s.creditTotal !== undefined && <div><span>Less credit note</span><b>−{money(s.creditTotal)}</b></div>}
         </div>
       )}
+      <div className="sums">
+        <div className="t"><span>Invoice {detail.extraction.invoice?.documentNumber ?? ''}</span><span>{money(s.invoiceTotal)}</span></div>
+        {s.creditTotal !== undefined && !over && <div className="t"><span>Credit note {detail.extraction.credit?.documentNumber ?? ''}</span><span>−{money(s.creditTotal)}</span></div>}
+        <div className="t"><span>PO and signed {detail.input?.do2Lines?.length || detail.input?.returnLines?.length ? 'DOs, after returns,' : 'DO'} support</span><span>{money(s.payableAmount)}</span></div>
+      </div>
     </section>
+  );
+}
+
+const MATCH_ROLES: DocumentRole[] = ['po', 'do', 'do2', 'do3', 'return', 'invoice', 'credit'];
+
+/** The three-way match as a table: one block per product, one row per document, differences in red. */
+function MatchTable({ detail }: { detail: ReconciliationDetail }) {
+  const bad = marks(detail);
+  const order: string[] = [];
+  const byKey = new Map<string, Array<{ role: DocumentRole; line: DocumentLine }>>();
+  for (const role of MATCH_ROLES) {
+    for (const line of detail.input?.[`${role}Lines` as 'poLines'] ?? []) {
+      const key = keyOf(line);
+      if (!byKey.has(key)) { byKey.set(key, []); order.push(key); }
+      byKey.get(key)!.push({ role, line });
+    }
+  }
+  const ext = detail.extraction as Record<string, { documentNumber: string | null } | undefined>;
+  const flagged = new Set((detail.snapshot?.findings ?? []).map((f) => f.productKey));
+  const unmatched = new Set((detail.snapshot?.unmatchedLines ?? []).map((u) => `${u.role}|${u.lineNumber}`));
+  return (
+    <table className="match">
+      <thead><tr><th>Product and document</th><th className="num">Quantity</th><th className="num">Unit price</th><th className="num">Amount</th></tr></thead>
+      {order.map((key) => (
+        <tbody key={key} className={flagged.has(key) ? 'flagged' : ''}>
+          <tr className="product"><th colSpan={4} scope="rowgroup">{key}{flagged.has(key) ? <span className="state wait">Differs</span> : <span className="state ok">Matches</span>}</th></tr>
+          {byKey.get(key)!.map(({ role, line }) => {
+            const qBad = bad.has(`${key}|${role}|qty`);
+            const pBad = bad.has(`${key}|${role}|price`);
+            return (
+              <tr key={role + line.lineNumber} className={unmatched.has(`${role}|${line.lineNumber}`) ? 'loose' : ''}>
+                <td><span className={`doc ${role}`}>{ROLE_SHORT[role]}</span> <span className="typed">{ext[role]?.documentNumber ?? ''}</span> <span className="soft small">line {line.lineNumber}</span></td>
+                <td className={`num typed${qBad ? ' bad' : ''}`}>{role === 'return' ? '−' : ''}{line.quantity ?? '?'} {line.unit ?? ''}</td>
+                <td className={`num typed${pBad ? ' bad' : ''}`}>{line.unitPrice ? money(line.unitPrice) : '—'}</td>
+                <td className="num typed">{line.netAmount ? money(line.netAmount) : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      ))}
+    </table>
+  );
+}
+
+/** What the Audit Agent concluded and what to do next, per finding. */
+function Summary({ detail }: { detail: ReconciliationDetail }) {
+  const findings = detail.findings ?? [];
+  if (!detail.auditRunId || detail.status === 'input_review') {
+    return <p className="soft">Run the audit and the Audit Agent explains every difference here, with what to do next.</p>;
+  }
+  if (!findings.length) return <p className="soft">Every line matches across the documents. Nothing to follow up.</p>;
+  return <div className="ruled">{findings.map((f) => <Finding key={findingKey(f)} f={f} open={false} />)}</div>;
+}
+
+/** The fixed rules the Audit Agent applies, so finance can see why a figure is what it is. */
+function Rules({ detail }: { detail: ReconciliationDetail }) {
+  return (
+    <div className="rules">
+      <p className="lede">The Audit Agent uses fixed rules with exact decimal money. AI reads documents and writes explanations, but never sets an amount. Rule version {detail.ruleVersion}.</p>
+      <ol>
+        <li><b>Match lines by product.</b> A line on the PO, DO and invoice is the same product when the name or the product it was paired with is the same. Differently named items are paired by finance, with ILMU suggesting pairs.</li>
+        <li><b>Billable quantity is the smallest of the three.</b> What was ordered, what was signed for (all delivery orders added up, returns taken off) and what was invoiced. Anything invoiced above that is <i>quantity not delivered</i>, at the invoice price.</li>
+        <li><b>The agreed price is the PO price.</b> The invoice price above it, on the billable quantity, is <i>price above the PO</i>. A lower price shows as a saving.</li>
+        <li><b>Units must agree.</b> CTN against BTL is not compared until finance confirms the packaging, such as 1 CTN = 12 BTL.</li>
+        <li><b>Line totals must add up.</b> An invoice line whose amount is not quantity times price is flagged before anything else.</li>
+        <li><b>A credit note settles differences on its products,</b> quantity first, then price. A difference it settles in full needs no explanation.</li>
+        <li><b>Approval needs evidence.</b> Every difference explained or settled, every document number read, the signed DO confirmed, and the same supplier invoice number never approved twice.</li>
+      </ol>
+    </div>
   );
 }
 
@@ -243,6 +318,7 @@ function Finding({ f, decision, onDecide, open }: { f: InvestigatedFinding; deci
           : `The credit note covers ${money(f.creditedAmount)}; ${money(f.remainingAmount)} is left to query.`}</p>
       )}
       <div className="refs">{(f.evidence ?? []).map((e) => <span key={e.role + e.lineNumber} className={`doc ${e.role}`}>{ROLE_SHORT[e.role]} line {e.lineNumber}</span>)}</div>
+      {f.recommendation && <p className="next"><b>Next:</b> {f.recommendation}</p>}
       {f.investigation.some((s) => s.tool !== 'retrieve_document_evidence()') && <ul className="checked">{f.investigation.filter((s) => s.tool !== 'retrieve_document_evidence()').map((step, i) => <li key={i}>{step.result}</li>)}</ul>}
       {open && onDecide && f.remainingAmount !== '0.00' && (
         <label className="decide-one">Outcome
@@ -295,14 +371,23 @@ function Decision({ detail, onDone }: { detail: ReconciliationDetail; onDone: (d
   };
   return (
     <>
-      <section>
-        <h2>What the Audit Agent found</h2>
-        {findings.length === 0 ? <p className="soft">Every line matches across the three copies.</p> : (
-          <div className="ruled">
-            {findings.map((f) => <Finding key={findingKey(f)} f={f} open={canDecide(actor)} decision={decisions[findingKey(f)]} onDecide={(v) => setDecisions((p) => ({ ...p, [findingKey(f)]: v }))} />)}
+      {canDecide(actor) && open.length > 0 && (
+        <section>
+          <h2>Outcome of each difference</h2>
+          <div className="outcomes ruled">
+            {open.map((f) => (
+              <label key={findingKey(f)}>
+                <span><b>{FINDING_TITLES[f.type] ?? f.type}</b><small>{f.productKey}{positive(f.remainingAmount ?? f.amount) ? `, ${money(f.remainingAmount ?? f.amount)}` : ''}</small></span>
+                <select value={decisions[findingKey(f)] ?? 'needs_information'} onChange={(e) => setDecisions((p) => ({ ...p, [findingKey(f)]: e.target.value }))}>
+                  <option value="needs_information">Waiting for information</option>
+                  <option value="explained">Explained, can be paid</option>
+                  <option value="confirmed">A real difference</option>
+                </select>
+              </label>
+            ))}
           </div>
-        )}
-      </section>
+        </section>
+      )}
       {!canDecide(actor) ? (
         <section>
           <h2>Finance decides</h2>
@@ -339,11 +424,6 @@ function Outcome({ detail, fresh }: { detail: ReconciliationDetail; fresh: boole
         {r.note && <p className="soft small">“{r.note}”</p>}
         <a className="btn plain" href={exportCsvUrl(detail.id)}>Download the CSV</a>
       </div>
-      {(detail.findings ?? []).length > 0 && (
-        <div className="ruled" style={{ gridColumn: '1 / -1' }}>
-          {detail.findings!.map((f) => <Finding key={findingKey(f)} f={f} open={false} />)}
-        </div>
-      )}
     </section>
   );
 }
@@ -354,6 +434,7 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
   const [busy, setBusy] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [version, setVersion] = useState(0);
+  const [tab, setTab] = useState<'match' | 'originals' | 'rules'>('match');
   const load = useCallback(async () => {
     try { setDetail(await fetchReconciliation(id)); setError(''); } catch (e) { setError((e as Error).message); }
   }, [id]);
@@ -375,27 +456,52 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
       {error && <div style={{ marginTop: 12 }}><ErrorBox message={error} /></div>}
       <Duplicates detail={detail} />
 
+      <nav className="page-tabs" aria-label="Views of this check">
+        {([['match', 'Three-way match'], ['originals', 'Original documents'], ['rules', 'Matching rules']] as const).map(([key, label]) => (
+          <button key={key} className={tab === key ? 'on' : ''} aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)}>{label}</button>
+        ))}
+      </nav>
+
       <div className="rec-body">
         <div>
-          {/* On narrow screens the totals come first; the side column follows the copies there. */}
+          {/* On narrow screens the money comes first; the side column follows the main one there. */}
           <div className="tally-top"><Tally detail={detail} /></div>
-          {detail.status === 'failed' ? (
+          {tab === 'match' && (detail.status === 'failed' ? (
             <div className="next-step">
               <p>At least one file could not be read. Try reading it again, or upload a clearer copy as a new check.</p>
               <button className="btn" disabled={busy} onClick={() => act(() => retryExtraction(detail.id, detail.revision))}>Try reading again</button>
             </div>
-          ) : <><Copies detail={detail} /><Extras detail={detail} /></>}
-          <p className="note-line">Underlined in red: a figure the other copies do not support. Select a line to open the page it was read from.</p>
-
-          {!decided && detail.status !== 'failed' && (
-            <details className="fix" open={detail.status === 'input_review' && (detail.snapshot?.unmatchedLines.length ?? 0) > 0}>
-              <summary>Correct what was read, pair differently named items, or confirm a unit conversion</summary>
-              <InputReviewWorkspace key={version} reconciliationId={detail.id} aiPairing={aiPairing} onInputChanged={() => { setVersion((v) => v + 1); void load(); onChanged(); }} />
-            </details>
+          ) : (
+            <>
+              <MatchTable detail={detail} />
+              {(detail.snapshot?.unmatchedLines.length ?? 0) > 0 && !decided && (
+                <p className="note-line">Lines shaded grey could not be matched. <button className="linkish" onClick={() => setTab('originals')}>Correct or pair them in the original documents</button>.</p>
+              )}
+              <section className="summary">
+                <h2>What the Audit Agent found</h2>
+                <Summary detail={detail} />
+                <div className="sum-acts">
+                  <button className="btn plain" onClick={() => setTab('originals')}>View the original documents</button>
+                  {aiNarrative && audited && (detail.findings?.length ?? 0) > 0 && <button className="btn plain" onClick={() => document.getElementById('follow-up')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Follow up with the supplier</button>}
+                </div>
+              </section>
+              {aiNarrative && audited && (detail.findings?.length ?? 0) > 0 && <div id="follow-up"><Message detail={detail} /></div>}
+            </>
+          ))}
+          {tab === 'originals' && (
+            <>
+              {detail.status !== 'failed' && <><Copies detail={detail} /><Extras detail={detail} /></>}
+              <p className="note-line">Underlined in red: a figure the other copies do not support. Select a line to open the page it was read from.</p>
+              {!decided && detail.status !== 'failed' && (
+                <details className="fix" open={detail.status === 'input_review' && (detail.snapshot?.unmatchedLines.length ?? 0) > 0}>
+                  <summary>Correct what was read, pair differently named items, or confirm a unit conversion</summary>
+                  <InputReviewWorkspace key={version} reconciliationId={detail.id} aiPairing={aiPairing} onInputChanged={() => { setVersion((v) => v + 1); void load(); onChanged(); }} />
+                </details>
+              )}
+              <Originals detail={detail} />
+            </>
           )}
-
-          <Originals detail={detail} />
-          {aiNarrative && audited && (detail.findings?.length ?? 0) > 0 && <Message detail={detail} />}
+          {tab === 'rules' && <Rules detail={detail} />}
         </div>
 
         <div className="aside">
@@ -403,7 +509,7 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
           {detail.status === 'input_review' && (
             <section>
               <h2>Next step</h2>
-              <p className="soft small" style={{ marginBottom: 10 }}>Check the lines on the left. When they are right, the Audit Agent matches them and explains every difference.</p>
+              <p className="soft small" style={{ marginBottom: 10 }}>Check the lines read from the documents. When they are right, the Audit Agent matches them and explains every difference.</p>
               <button className="btn" disabled={busy} onClick={() => act(() => runAudit(detail.id))}>{busy ? 'Checking…' : 'Run the audit'}</button>
             </section>
           )}
