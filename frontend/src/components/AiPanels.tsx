@@ -28,8 +28,8 @@ export function InsightsPanel() {
   const fact = (supplierId: string, productKey: string) => result?.facts.find((f) => f.supplierId === supplierId && f.productKey === productKey);
   return (
     <div className="insights">
-      <h2>Purchasing advice from ILMU</h2>
-      <p className="muted small" style={{ margin: '0 0 10px' }}>Analysis and points to raise with suppliers, written from your approved prices only. Each point shows the prices it is based on.</p>
+      <h2>Negotiation advice from ILMU</h2>
+      <p className="muted small" style={{ margin: '0 0 10px' }}>Points to raise with each supplier, written by ILMU from your approved prices only. Each point shows the prices it rests on.</p>
       <LanguagePicker value={language} onChange={setLanguage} />{' '}
       <button className="secondary" onClick={run} disabled={busy}>{busy ? 'Writing…' : 'Write advice'}</button>
       {error && <div style={{ marginTop: '0.5rem' }}><ErrorBox message={error} /></div>}

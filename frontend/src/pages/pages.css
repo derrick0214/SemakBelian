@@ -374,3 +374,60 @@ details.fix .corrections { padding-bottom: 18px; }
 .page-tabs a, .page-tabs button { white-space: nowrap; }
 @media (max-width: 760px) { .match .small { display: none; } .match td:first-child .typed { font-size: 13px; } .page-tabs { gap: 18px; } }
 .match td:first-child { white-space: nowrap; }
+
+/* Intelligence Agent */
+.monitor { margin-top: 22px; }
+.monitor-head { display: flex; justify-content: space-between; align-items: end; gap: 16px; flex-wrap: wrap; }
+.filters-inline { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+.filters-inline select { padding: 7px 10px; border: 1px solid var(--rule); border-radius: 7px; background: var(--paper); font-size: 14px; font-weight: 600; color: var(--ink); }
+.chart.lines { max-width: 820px; }
+.chart .line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: currentColor; stroke: var(--ground); stroke-width: 2; }
+.chart .cross { stroke: var(--ink); stroke-width: 1; opacity: .35; }
+.chart .end { font-size: 12px; font-weight: 700; fill: var(--ink); }
+.chart .hit { fill: transparent; }
+.tip .row { display: flex; align-items: center; gap: 6px; opacity: 1 !important; }
+.tip .row i { width: 8px; height: 8px; border-radius: 2px; }
+.key { list-style: none; display: flex; gap: 18px; padding: 0; margin: 6px 0 0 52px; font-size: 13px; }
+.key li { display: flex; align-items: center; gap: 6px; }
+.key i { width: 10px; height: 3px; border-radius: 2px; }
+.changes { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); margin-top: 18px; max-width: 820px; }
+.changes > div { display: grid; gap: 1px; padding: 12px 16px 12px 0; font-size: 14px; }
+.compare-list { display: grid; gap: 22px; margin-top: 20px; }
+.compare, table.data { background: var(--paper); border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--rule); }
+.compare caption { text-align: left; padding: 0 0 8px; font-size: 15px; }
+.compare th, table.data th { background: #F5F5FA; padding: 9px 12px; border-bottom: 1px solid var(--rule); }
+.compare td, table.data td { padding: 10px 12px; }
+.compare tr:last-child td, table.data tr:last-child td { border-bottom: 0; }
+.compare .num, table.data .num { text-align: right; }
+.compare .badge { margin-left: 8px; }
+table.data { margin-top: 20px; }
+
+/* Cost saving */
+.ledger.two > div:nth-last-child(-n+3) { border-bottom: 0; }
+.chances { list-style: none; margin: 0; padding: 0; }
+.chances li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 12px 0; }
+.chances li > span { display: grid; }
+.chances small { font-size: 12.5px; color: var(--ink-soft); }
+.chances .fig { font-size: 15px; }
+
+/* Activity Centre */
+.activity { margin-top: 22px; background: var(--paper); border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--rule); }
+.activity thead th { background: #F5F5FA; padding: 10px 12px; border-bottom: 1px solid var(--rule); }
+.activity td { padding: 11px 12px; vertical-align: middle; }
+.activity .when { white-space: nowrap; color: var(--ink-soft); font-size: 13.5px; }
+.activity .task { text-align: left; color: var(--ink); text-decoration: none; font-weight: 600; }
+.activity .task:hover { text-decoration: underline; }
+.activity .open-rec { display: block; font-size: 12.5px; margin-top: 2px; }
+.activity tbody.open td { background: #FAFAFD; }
+.activity tr.run-steps td { padding-top: 0; }
+.activity tr.run-steps ol { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13.5px; color: var(--ink-soft); }
+.agent-tag { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.agent-tag.document { background: var(--pink); color: #7A2C44; }
+.agent-tag.audit { background: rgba(62,72,194,.12); color: var(--chop); }
+.agent-tag.intelligence { background: var(--canary); color: #6A5300; }
+@media (max-width: 760px) {
+  .activity, .compare, table.data { display: block; overflow-x: auto; }
+  .activity th:nth-child(4), .activity td:nth-child(4) { display: none; }
+  .key { margin-left: 0; }
+}

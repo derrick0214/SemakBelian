@@ -52,3 +52,15 @@ export function runSummary(run: AgentRun): string {
   if (count('compare_prices()')) return `Added ${plural(count('compare_prices()'), 'approved price')} to the history`;
   return steps.length ? stepText(steps[steps.length - 1]) : 'Started';
 }
+
+/** What the agent was asked to do in a run. */
+export function taskTitle(run: AgentRun): string {
+  const tools = run.toolEvents.map((e) => e.tool);
+  if (tools.includes('suggest_product_pairings()')) return 'Pair differently named items';
+  if (tools.includes('draft_audit_narrative()')) return 'Draft the supplier message';
+  if (tools.includes('write_price_insights()')) return 'Write negotiation advice';
+  if (run.taskType === 'document') return 'Read the documents';
+  if (run.taskType === 'audit') return 'Match the PO, DO and invoice';
+  if (run.taskType === 'intelligence') return 'Record the approved prices';
+  return 'Run';
+}

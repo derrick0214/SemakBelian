@@ -111,3 +111,62 @@ export function Donut({ slices, centre }: { slices: Slice[]; centre: { label: st
     </div>
   );
 }
+
+/** Series colours, in fixed order, validated together (dataviz validator, all pairs). */
+export const SERIES = ['#3E48C2', '#00A88A', '#E0732B', '#A33D8F'];
+
+export interface Series { name: string; points: Array<{ month: string; value: number }> }
+
+/** Unit price per month, one line per series, named at the line ends; a crosshair shows every series for a month. */
+export function PriceLines({ months, series, unit }: { months: string[]; series: Series[]; unit: string }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const W = 600, H = 250, left = 52, right = 104, bottom = 26, top = 14;
+  const values = series.flatMap((s) => s.points.map((p) => p.value));
+  const lo = Math.min(...values), hi = Math.max(...values);
+  // Round steps (1, 2 or 5 times a power of ten) around the data, about four gridlines.
+  const span = Math.max(hi - lo, hi * 0.08, 1);
+  const raw = span / 3;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((f) => f * power).find((v) => v >= raw)!;
+  const min = Math.max(0, Math.floor(lo / step) * step - step), max = Math.ceil(hi / step) * step + step;
+  const x = (i: number) => left + (months.length === 1 ? (W - left - right) / 2 : (i * (W - left - right)) / (months.length - 1));
+  const y = (v: number) => top + (H - top - bottom) * (1 - (v - min) / (max - min));
+  const at = (s: Series, m: string) => s.points.find((p) => p.month === m)?.value;
+  // End labels, nudged apart so they never overlap.
+  const ends = series.map((s, i) => { const last = s.points[s.points.length - 1]; return { i, y: y(last.value), value: last.value }; }).sort((a, b) => a.y - b.y);
+  ends.forEach((e, k) => { if (k > 0 && e.y - ends[k - 1].y < 16) e.y = ends[k - 1].y + 16; });
+  return (
+    <figure className="chart lines">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Approved unit price per ${unit} by month: ${series.map((s) => s.name).join(', ')}`}
+        onMouseLeave={() => setHover(null)}>
+        {Array.from({ length: Math.round((max - min) / step) + 1 }, (_, k) => min + k * step).map((t) => (
+          <g key={t}><line x1={left} x2={W - right + 8} y1={y(t)} y2={y(t)} className={t === min ? 'base' : 'grid'} />
+            <text x={left - 8} y={y(t)} dy="0.32em" textAnchor="end" className="tick">RM{Number.isInteger(t) ? t : t.toFixed(1)}</text></g>
+        ))}
+        {months.map((m, i) => <text key={m} x={x(i)} y={H - 8} textAnchor="middle" className={`tick${hover === i ? ' strong' : ''}`}>{monthName(m)}</text>)}
+        {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={top} y2={H - bottom} className="cross" />}
+        {series.map((s, si) => {
+          const pts = months.map((m, i) => ({ i, v: at(s, m) })).filter((p) => p.v !== undefined) as Array<{ i: number; v: number }>;
+          return (
+            <g key={s.name} style={{ color: SERIES[si] }}>
+              <path d={pts.map((p, k) => `${k ? 'L' : 'M'}${x(p.i)},${y(p.v)}`).join(' ')} className="line" />
+              {pts.map((p) => <circle key={p.i} cx={x(p.i)} cy={y(p.v)} r={hover === p.i ? 5.5 : 4} className="dot" />)}
+            </g>
+          );
+        })}
+        {ends.map((e) => <text key={e.i} x={W - right + 14} y={e.y} dy="0.32em" className="end">{series[e.i].name}</text>)}
+        {months.map((m, i) => <rect key={m} x={x(i) - (W - left - right) / Math.max(1, months.length - 1) / 2} y={top} width={(W - left - right) / Math.max(1, months.length - 1)} height={H - top - bottom}
+          className="hit" onMouseEnter={() => setHover(i)} />)}
+      </svg>
+      {hover !== null && (
+        <div className="tip" style={{ left: `${(x(hover) / W) * 100}%` }}>
+          <b>{monthName(months[hover], true)}</b>
+          {series.map((s, si) => { const v = at(s, months[hover]); return v === undefined ? null : <span key={s.name} className="row"><i style={{ background: SERIES[si] }} />{s.name} {money(v.toFixed(2))}</span>; })}
+        </div>
+      )}
+      {series.length > 1 && <ul className="key">{series.map((s, si) => <li key={s.name}><i style={{ background: SERIES[si] }} />{s.name}</li>)}</ul>}
+      <table className="sr-only"><caption>Approved unit price per {unit}</caption><thead><tr><th>Month</th>{series.map((s) => <th key={s.name}>{s.name}</th>)}</tr></thead>
+        <tbody>{months.map((m) => <tr key={m}><td>{monthName(m, true)}</td>{series.map((s) => { const v = at(s, m); return <td key={s.name}>{v === undefined ? '—' : money(v.toFixed(2))}</td>; })}</tr>)}</tbody></table>
+    </figure>
+  );
+}

@@ -7,7 +7,7 @@ import { Dashboard } from './pages/Dashboard';
 import { CheckDelivery } from './pages/CheckDelivery';
 import { ReconciliationList } from './pages/ReconciliationList';
 import { Reconciliation } from './pages/Reconciliation';
-import { AgentActivity, Prices } from './pages/Insights';
+import { AgentActivity, Intelligence, Savings } from './pages/Insights';
 import { Account, People } from './pages/People';
 import { AgentsIcon, BellIcon, ChevronIcon, DashboardIcon, ReportsIcon, SavingsIcon, SettingsIcon } from './icons';
 
@@ -134,9 +134,9 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
   else if (route === '/document') page = <CheckDelivery persistent={session.authRequired} go={go} />;
   else if (route === '/audit') page = <ReconciliationList mode="review" go={go} />;
   else if (route === '/audit/all') page = <ReconciliationList mode="all" go={go} />;
-  else if (route === '/intelligence') page = <Prices aiInsights={ai.aiInsights} />;
+  else if (route === '/intelligence') page = <Intelligence />;
   else if (route === '/activity') page = <AgentActivity go={go} />;
-  else if (route === '/savings') page = <Soon title="Cost saving and negotiation" />;
+  else if (route === '/savings') page = <Savings aiInsights={ai.aiInsights} />;
   else if (route === '/reports') page = <Soon title="Reports" />;
   else if (route === '/settings') page = <Settings actor={actor} />;
   else page = <Dashboard go={go} />;
