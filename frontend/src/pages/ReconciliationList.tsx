@@ -42,13 +42,15 @@ export function ReconciliationList({ mode, go }: { mode: 'review' | 'all'; go: (
   const shown = mode === 'review' ? records.filter((r) => needsYou(r.status, decides)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : records;
   return (
     <>
-      <h1>{mode === 'review' ? 'To review' : 'All reconciliations'}</h1>
-      <p className="lede">{mode === 'review'
-        ? 'Deliveries waiting for you, oldest first. Open one to see the three copies side by side.'
-        : `Your ${records.length} most recent checks, newest first. Open one to see its copies, decision and CSV.`}</p>
-      <div style={{ marginTop: 24 }}>
+      <h1>Audit Agent</h1>
+      <p className="lede">Every check matches the PO, the signed DO and the invoice line by line. Open one to see what differs and decide.</p>
+      <nav className="page-tabs" aria-label="Checks">
+        <a href="#/audit" className={mode === 'review' ? 'on' : ''} aria-current={mode === 'review' ? 'page' : undefined}>Waiting for you{records.filter((r) => needsYou(r.status, decides)).length ? ` (${records.filter((r) => needsYou(r.status, decides)).length})` : ''}</a>
+        <a href="#/audit/all" className={mode === 'all' ? 'on' : ''} aria-current={mode === 'all' ? 'page' : undefined}>All checks</a>
+      </nav>
+      <div>
         {shown.length ? <Queue records={shown} go={go} />
-          : <p className="empty">{mode === 'review' ? 'Nothing is waiting for you.' : 'No deliveries checked yet.'} <a href="#/check">Check a delivery</a></p>}
+          : <p className="empty">{mode === 'review' ? 'Nothing is waiting for you.' : 'No deliveries checked yet.'} <a href="#/document">Check a delivery</a></p>}
       </div>
     </>
   );

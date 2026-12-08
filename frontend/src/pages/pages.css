@@ -169,8 +169,6 @@ details.fix .corrections { padding-bottom: 18px; }
 .handover { margin: 14px 0; }
 .handover code { font-size: 16px; padding: 0 4px; background: var(--paper); }
 .who-line { font-size: 13px; color: var(--ink-soft); }
-.side .me { display: grid; gap: 2px; }
-.side .me b { color: var(--ink); font-size: 13px; }
 .signin .switch { font-size: 13px; }
 .account { max-width: 460px; margin-top: 20px; }
 
@@ -206,3 +204,9 @@ details.fix .corrections { padding-bottom: 18px; }
 /* Totals first on narrow screens */
 .tally-top { display: none; }
 @media (max-width: 1080px) { .tally-top { display: block; margin-bottom: 22px; max-width: 460px; } .tally-side { display: none; } }
+
+/* Tabs that switch between views of one page */
+.page-tabs { display: flex; gap: 22px; margin: 22px 0 6px; border-bottom: 1px solid var(--rule); }
+.page-tabs a, .page-tabs button { padding: 0 0 10px; margin-bottom: -1px; border: 0; border-bottom: 2.5px solid transparent; background: none; color: var(--ink-soft); font-size: 15px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.page-tabs a:hover, .page-tabs button:hover { color: var(--ink); }
+.page-tabs .on { color: var(--ink); border-bottom-color: var(--chop); }

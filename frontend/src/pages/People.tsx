@@ -38,7 +38,7 @@ export function People() {
   if (!people) return error ? <ErrorBox message={error} /> : <p className="soft">Loading…</p>;
   return (
     <>
-      <h1>People</h1>
+      <h2 className="section-title">People</h2>
       <p className="lede">Everyone who signs in has their own account, so each approval and correction shows who made it.</p>
       {shown && (
         <div className="notice handover">
@@ -151,7 +151,7 @@ export function Account() {
   const [done, setDone] = useState(false);
   return (
     <>
-      <h1>Your account</h1>
+      <h2 className="section-title">Your account</h2>
       <p className="lede">{me.name}, {me.email}. {ROLE_LABELS[me.role]}{me.branches ? ` for ${me.branches.join(', ')}` : ''}.</p>
       <section className="account">
         <h2>Change your password</h2>

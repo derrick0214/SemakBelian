@@ -48,7 +48,7 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
           <div className="dash-go">
             {waiting.length > 0
               ? <button className="btn" onClick={() => go('/r/' + waiting[0].id)}>Review the oldest first</button>
-              : <button className="btn" onClick={() => go('/check')}>Check a delivery</button>}
+              : <button className="btn" onClick={() => go('/document')}>Check a delivery</button>}
           </div>
         </div>
       </div>
@@ -57,7 +57,7 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
         <div>
           <h2>Waiting for you</h2>
           {waiting.length ? <Queue records={waiting.slice(0, 6)} go={go} /> : <p className="empty">No invoices are waiting.</p>}
-          {waiting.length > 6 && <a className="all-link" href="#/review">See all {waiting.length} waiting</a>}
+          {waiting.length > 6 && <a className="all-link" href="#/audit">See all {waiting.length} waiting</a>}
         </div>
 
         <div className="aside">
@@ -83,7 +83,7 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
                 <p>{comparison.supplierId}, {money(comparison.baselinePrice)} on {comparison.baselineDate} to {money(comparison.latestPrice)}.</p>
               </div></div>
             ) : <p className="soft small">{prices?.observations.length ? `${prices.observations.length} approved prices so far. A change shows here once a product has an earlier approved price to compare with.` : 'Approved invoices add their prices here.'}</p>}
-            <a className="all-link" href="#/prices">Prices and savings</a>
+            <a className="all-link" href="#/intelligence">Prices and savings</a>
           </section>
 
           <section>
@@ -99,7 +99,7 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
                 ))}
               </div>
             ) : <p className="soft small">Agent runs appear here after you check a delivery.</p>}
-            <a className="all-link" href="#/agents">Agent activity</a>
+            <a className="all-link" href="#/activity">Agent activity</a>
           </section>
         </div>
       </div>

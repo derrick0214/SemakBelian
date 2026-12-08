@@ -369,7 +369,7 @@ export function Reconciliation({ id, aiPairing, aiNarrative, onChanged }: { id: 
   const audited = Boolean(detail.auditRunId) && detail.status !== 'input_review';
   return (
     <>
-      <div className="crumb"><a href="#/review">To review</a> / <a href="#/all">All reconciliations</a></div>
+      <div className="crumb"><a href="#/audit">Audit Agent</a> / <a href="#/audit/all">All checks</a></div>
       <h1 className="rec-title">{headline(detail)}</h1>
       <div className="meta-row"><Status status={detail.status} /><span>{detail.branchId} branch</span><span>Checked {new Date(detail.createdAt).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
       {error && <div style={{ marginTop: 12 }}><ErrorBox message={error} /></div>}

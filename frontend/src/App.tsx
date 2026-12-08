@@ -8,12 +8,24 @@ import { ReconciliationList } from './pages/ReconciliationList';
 import { Reconciliation } from './pages/Reconciliation';
 import { AgentActivity, Prices } from './pages/Insights';
 import { Account, People } from './pages/People';
+import { AgentsIcon, BellIcon, ChevronIcon, DashboardIcon, ReportsIcon, SavingsIcon, SettingsIcon } from './icons';
 
 const NO_AI: AiFeatures = { aiPairing: false, aiNarrative: false, aiInsights: false, aiVision: false };
 
-/** Routes live in the hash (#/check, #/r/<id>), so the server needs no route config and links survive a reload. */
+/** Routes live in the hash (#/document, #/r/<id>), so the server needs no route config and links survive a reload. */
+/** Addresses from before the agent-based navigation, kept working. */
+const MOVED: Record<string, string> = {
+  '/check': '/document', '/review': '/audit', '/all': '/audit/all', '/prices': '/intelligence',
+  '/agents': '/activity', '/people': '/settings', '/account': '/settings',
+};
+
 function useRoute() {
-  const read = () => window.location.hash.replace(/^#/, '') || '/';
+  const read = () => {
+    const path = window.location.hash.replace(/^#/, '') || '/';
+    const moved = MOVED[path];
+    if (moved) window.history.replaceState(null, '', '#' + moved);
+    return moved ?? path;
+  };
   const [route, setRoute] = useState(read);
   useEffect(() => {
     const onChange = () => { setRoute(read()); window.scrollTo(0, 0); };
@@ -95,7 +107,11 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
   const [route, go] = useRoute();
   const [waiting, setWaiting] = useState(0);
   const [menu, setMenu] = useState(false);
-  useEffect(() => setMenu(false), [route]);
+  const recId = /^\/r\/([0-9a-f-]{36})$/i.exec(route)?.[1];
+  const section = recId ? 'audit' : route.split('/')[1] || 'dashboard';
+  const inAgents = ['document', 'audit', 'intelligence', 'activity'].includes(section);
+  const [agentsOpen, setAgentsOpen] = useState(true);
+  useEffect(() => { setMenu(false); if (inAgents) setAgentsOpen(true); }, [route, inAgents]);
   const ai = session.features ?? NO_AI;
   const refreshCount = useCallback(() => {
     fetchSavedReconciliations().then((r) => setWaiting(r.filter((x) => needsYou(x.status, canDecide(actor))).length)).catch(() => undefined);
@@ -103,53 +119,86 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
   useEffect(refreshCount, [refreshCount, route]);
   const signOut = async () => { await fetch('/api/v1/session', { method: 'DELETE' }).catch(() => undefined); onSignedOut(); };
 
-  const recId = /^\/r\/([0-9a-f-]{36})$/i.exec(route)?.[1];
-  const section = recId ? 'review' : route.split('/')[1] || 'dashboard';
-  const link = (path: string, key: string, label: string, count?: number) => (
-    <a href={'#' + path} className={section === key ? 'on' : ''} aria-current={section === key ? 'page' : undefined}>{label}{count ? <span className="n">{count}</span> : null}</a>
+  const item = (path: string, key: string, label: string, icon: React.ReactNode) => (
+    <a href={'#' + path} className={`nav-item${section === key ? ' on' : ''}`} aria-current={section === key ? 'page' : undefined}>{icon}<span>{label}</span></a>
   );
+  const sub = (path: string, key: string, label: string, hint: string, count?: number) => (
+    <a href={'#' + path} className={`nav-sub${section === key ? ' on' : ''}`} aria-current={section === key ? 'page' : undefined}>
+      <span><b>{label}</b><small>{hint}</small></span>{count ? <span className="n" aria-label={`${count} to review`}>{count}</span> : null}
+    </a>
+  );
+
   let page;
   if (recId) page = <Reconciliation key={recId} id={recId} aiPairing={ai.aiPairing} aiNarrative={ai.aiNarrative} onChanged={refreshCount} />;
-  else if (route === '/check') page = <CheckDelivery persistent={session.authRequired} go={go} />;
-  else if (route === '/review') page = <ReconciliationList mode="review" go={go} />;
-  else if (route === '/all') page = <ReconciliationList mode="all" go={go} />;
-  else if (route === '/prices') page = <Prices aiInsights={ai.aiInsights} />;
-  else if (route === '/agents') page = <AgentActivity go={go} />;
-  else if (route === '/people' && actor.role === 'admin') page = <People />;
-  else if (route === '/account' && actor.kind === 'user') page = <Account />;
+  else if (route === '/document') page = <CheckDelivery persistent={session.authRequired} go={go} />;
+  else if (route === '/audit') page = <ReconciliationList mode="review" go={go} />;
+  else if (route === '/audit/all') page = <ReconciliationList mode="all" go={go} />;
+  else if (route === '/intelligence') page = <Prices aiInsights={ai.aiInsights} />;
+  else if (route === '/activity') page = <AgentActivity go={go} />;
+  else if (route === '/savings') page = <Soon title="Cost saving and negotiation" />;
+  else if (route === '/reports') page = <Soon title="Reports" />;
+  else if (route === '/settings') page = <Settings actor={actor} />;
   else page = <Dashboard go={go} />;
 
+  const initials = actor.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
   return (
     <div className="app">
       <aside className={`side${menu ? ' open' : ''}`}>
-        <div className="brand"><img src="/semakbelian-logo.png" alt="SemakBelian" />
+        <div className="brand"><a href="#/" aria-label="SemakBelian, dashboard"><img src="/semakbelian-logo-light.png" alt="SemakBelian" /></a>
           <button className="menu-toggle" aria-expanded={menu} aria-controls="side-menu" onClick={() => setMenu(!menu)}>
-            {menu ? 'Close' : waiting ? `Menu (${waiting} to review)` : 'Menu'}</button></div>
+            {menu ? 'Close' : waiting ? `Menu (${waiting})` : 'Menu'}</button></div>
         <div id="side-menu" className="side-menu">
-        <div className="org"><b>{session.authRequired ? session.workspace : 'Demo workspace'}</b>{session.authRequired ? 'Finance workspace' : 'Data is cleared when the server restarts'}</div>
-        <nav className="nav" aria-label="Main">{link('/', 'dashboard', 'Dashboard')}</nav>
-        <nav className="nav" aria-label="Procurement"><h4>Procurement</h4>
-          {link('/check', 'check', 'Check a delivery')}
-          {link('/review', 'review', 'To review', waiting)}
-          {link('/all', 'all', 'All reconciliations')}
-        </nav>
-        <nav className="nav" aria-label="Cost intelligence"><h4>Cost intelligence</h4>{link('/prices', 'prices', 'Prices and savings')}</nav>
-        <nav className="nav" aria-label="Agents"><h4>Agents</h4>{link('/agents', 'agents', 'Agent activity')}</nav>
-        {actor.role === 'admin' && <nav className="nav" aria-label="Workspace"><h4>Workspace</h4>{link('/people', 'people', 'People')}</nav>}
-        <div className="foot">
-          {!session.authRequired && <span>Synthetic sample data only</span>}
-          <div className="me">
-            <b>{actor.name}</b>
-            <span>{ROLE_LABELS[actor.role]}{actor.branches ? `, ${actor.branches.join(', ')}` : ''}</span>
+          <nav className="nav" aria-label="Main">
+            {item('/', 'dashboard', 'Dashboard', <DashboardIcon />)}
+            <button className={`nav-item group${inAgents ? ' within' : ''}`} aria-expanded={agentsOpen} aria-controls="agents-menu" onClick={() => setAgentsOpen(!agentsOpen)}>
+              <AgentsIcon /><span>Agents</span><span className={`chev${agentsOpen ? ' up' : ''}`}><ChevronIcon /></span>
+            </button>
+            <div id="agents-menu" className="nav-subs" hidden={!agentsOpen}>
+              {sub('/document', 'document', 'Document Agent', 'Reads your documents')}
+              {sub('/audit', 'audit', 'Audit Agent', 'Checks and approves', waiting)}
+              {sub('/intelligence', 'intelligence', 'Intelligence Agent', 'Watches prices')}
+              {sub('/activity', 'activity', 'Activity Centre', 'What the agents did')}
+            </div>
+            {item('/savings', 'savings', 'Cost saving', <SavingsIcon />)}
+            {item('/reports', 'reports', 'Reports', <ReportsIcon />)}
+            {item('/settings', 'settings', 'Settings', <SettingsIcon />)}
+          </nav>
+          <div className="foot">
+            <div className="me"><b>{actor.name}</b><span>{ROLE_LABELS[actor.role]}{actor.branches ? `, ${actor.branches.join(', ')}` : ''}</span></div>
+            {actor.kind === 'demo'
+              ? <button className="linkish" onClick={onSignIn}>Sign in with an account</button>
+              : <button className="linkish" onClick={signOut}>Sign out</button>}
           </div>
-          {actor.kind === 'user' && <a href="#/account">Your password</a>}
-          {actor.kind === 'demo'
-            ? <button className="linkish" onClick={onSignIn}>Sign in with an account</button>
-            : <button className="linkish" onClick={signOut}>Sign out</button>}
-        </div>
         </div>
       </aside>
-      <main>{page}</main>
+      <div className="content">
+        <header className="topbar">
+          <div className="ws"><b>{session.authRequired ? session.workspace : 'Demo workspace'}</b>
+            {!session.authRequired && <span className="chip">Sample data, reset daily</span>}</div>
+          <div className="tools">
+            <a className="bell" href="#/audit" aria-label={waiting ? `${waiting} waiting for review` : 'Nothing waiting for review'}>
+              <BellIcon />{waiting > 0 && <span className="dot">{waiting}</span>}</a>
+            <a className="avatar" href="#/settings" title={`${actor.name}, ${ROLE_LABELS[actor.role]}`} aria-label="Settings">{initials}</a>
+          </div>
+        </header>
+        <main>{page}</main>
+      </div>
     </div>
+  );
+}
+
+function Soon({ title }: { title: string }) {
+  return <><h1>{title}</h1><p className="lede">This page is being built.</p></>;
+}
+
+/** People (admins) and the signed-in person's password. */
+function Settings({ actor }: { actor: Actor }) {
+  return (
+    <>
+      <h1>Settings</h1>
+      {actor.role === 'admin' && <People />}
+      {actor.kind === 'user' && <Account />}
+      {actor.role !== 'admin' && actor.kind !== 'user' && <p className="lede">Nothing to set here.</p>}
+    </>
   );
 }
