@@ -95,7 +95,7 @@ BASE_URL=https://<服务名>.onrender.com TOKEN_A=<A 的令牌> TOKEN_B=<B 的�
 BASE_URL=... TOKEN_A=... TOKEN_B=... node backend/demo-data/verify-deployment.mjs --after-restart
 ```
 
-两次都通过即满足 TODO 第 3 项的完成标准：同一个 URL 能登录、上传、核对、审批、导出；重启后原件、审批、价格和 CSV 都在；A 企业看不到 B 企业的记录、原件和报表。脚本每次用新的发票编号，可以在同一个库上重复跑。
+两次都通过，说明部署可用：同一个 URL 能登录、上传、核对、审批、导出；重启后原件、审批、价格和 CSV 都在；A 企业看不到 B 企业的记录、原件和报表。脚本每次用新的发票编号，可以在同一个库上重复跑。
 
 最后请一位组员用浏览器手动走一遍：登录 → 上传 `backend/demo-data/` 的三份 PDF → Run Audit Agent → Hold → Download CSV → 退出后用另一家企业的令牌登录，确认看不到刚才的记录。
 

@@ -1,5 +1,5 @@
 /**
- * E2E negative tests (TODO §5 / contract §6): wrong doc numbers, unconfirmed
+ * E2E negative tests (contract §6): wrong doc numbers, unconfirmed
  * units, parse failures, stale-audit-run approvals, cross-tenant isolation.
  * Run: npx tsx demo-data/negative-e2e.ts   (backend on :3001)
  */

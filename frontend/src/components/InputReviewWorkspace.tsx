@@ -16,7 +16,7 @@ import { ErrorBox, ROLE_NAMES } from '../ui';
 /**
  * Input review workspace: original document preview, per-line field
  * corrections with change history, and packaging conversion confirmation.
- * Implements TODO §2.3/2.4 (contract §3 input_changes + supplier_product_aliases).
+ * Corrections are kept as change history (contract §3 input_changes).
  */
 
 type Role = DocumentRole;
