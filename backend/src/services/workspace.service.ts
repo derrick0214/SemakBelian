@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { RequestHandler } from 'express';
+import type { Actor, Identify } from './accounts.service.js';
 import type { Database, Sql } from './database.service.js';
 import type { AgentTask } from './agent-task-log.service.js';
 import type { IdempotencyRecord } from './idempotency.service.js';
@@ -54,7 +55,12 @@ export class Workspace {
   private newTasks: AgentTask[] = [];
   private remembered: Array<{ scope: string; record: IdempotencyRecord }> = [];
 
-  constructor(private db: Database, readonly orgId: string, readonly mode: 'demo' | 'workspace') {}
+  constructor(private db: Database, readonly orgId: string, readonly mode: 'demo' | 'workspace', readonly actor: Actor = DEMO_ACTOR) {}
+
+  /** Whether the person asking may see records of this branch. */
+  sees(branchCode: string) {
+    return this.actor.branches === null || this.actor.branches.some((b) => b.toLowerCase() === branchCode.trim().toLowerCase());
+  }
 
   /** A reconciliation in this workspace, without file bytes (see loadFiles). */
   async reconciliation(id: string): Promise<StoredReconciliation | undefined> {
@@ -62,7 +68,8 @@ export class Workspace {
     if (this.loaded.has(id)) return this.loaded.get(id)!.rec;
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return undefined;
     const found = await loadAggregate(this.db, this.orgId, id);
-    if (!found) return undefined;
+    // A branch manager sees only their branches; other records read as not found.
+    if (!found || !this.sees(found.rec.branchId)) return undefined;
     this.loaded.set(id, { ...found, print: fingerprint(found.rec) });
     return found.rec;
   }
@@ -92,7 +99,8 @@ export class Workspace {
               array(select d.role from documents d where d.reconciliation_id = r.reconciliation_id and d.extraction_error is null
                     order by array_position(array['po','do','invoice'], d.role)) roles,
               array(select f->>'type' from jsonb_array_elements(coalesce(r.current_snapshot->'findings', '[]'::jsonb)) f) finding_types
-       from reconciliations r where r.org_id = $1 order by r.created_at desc, r.reconciliation_id limit $2`, [this.orgId, limit]);
+       from reconciliations r where r.org_id = $1 and ($3::text[] is null or lower(r.branch_code) = any($3::text[]))
+       order by r.created_at desc, r.reconciliation_id limit $2`, [this.orgId, limit, this.actor.branches?.map((b) => b.toLowerCase()) ?? null]);
     return rows.map((r) => ({ id: r.id, createdAt: iso(r.created_at), status: r.status, branchId: r.branch_code, supplierId: r.supplier_code,
       invoiceNumber: r.invoice_number, invoiceTotal: r.invoice_total, netDifference: r.net_difference, documents: r.roles, findingTypes: r.finding_types }));
   }
@@ -135,9 +143,10 @@ export class Workspace {
       `select t.task_id, t.task_type, t.reconciliation_id, t.input_version, t.attempt, t.status, t.error_message, t.created_at, t.completed_at,
               coalesce((select json_agg(json_build_object('eventId', e.event_id, 'tool', e.tool_name, 'resultSummary', e.result_summary,
                 'status', e.status, 'at', e.created_at) order by e.sequence) from agent_tool_events e where e.task_id = t.task_id), '[]') events
-       from agent_tasks t where t.org_id = $1 ${reconciliationId ? 'and t.reconciliation_id::text = $2' : ''}
+       from agent_tasks t where t.org_id = $1 ${reconciliationId ? 'and t.reconciliation_id::text = $3' : ''}
+         and ($2::text[] is null or exists (select 1 from reconciliations r where r.reconciliation_id = t.reconciliation_id and lower(r.branch_code) = any($2::text[])))
        order by t.seq ${reconciliationId ? 'asc' : 'desc'}`,
-      reconciliationId ? [this.orgId, reconciliationId] : [this.orgId]);
+      [this.orgId, this.actor.branches?.map((b) => b.toLowerCase()) ?? null, ...(reconciliationId ? [reconciliationId] : [])]);
     return rows.map((r) => omitNull({
       taskId: String(r.task_id), taskType: r.task_type as AgentTask['taskType'], reconciliationId: text(r.reconciliation_id),
       inputVersion: r.input_version === null ? null : Number(r.input_version), attempt: Number(r.attempt),
@@ -167,6 +176,10 @@ export class Workspace {
     if (!dirty.length && !this.created.size && !prices.length && !this.newTasks.length && !this.remembered.length) return;
     await this.db.transaction(async (sql) => {
       for (const rec of this.created.values()) await insertAggregate(sql, this.orgId, rec);
+      for (const rec of this.created.values()) {
+        await sql.query('update reconciliations set created_by = $3, created_by_user_id = $4 where org_id = $1 and reconciliation_id = $2',
+          [this.orgId, rec.id, this.actor.name, this.actor.userId]);
+      }
       for (const entry of dirty) await updateAggregate(sql, this.orgId, entry);
       for (const o of prices) await insertPrice(sql, this.orgId, o, null);
       for (const task of this.newTasks) await insertTask(sql, this.orgId, task, false);
@@ -174,6 +187,8 @@ export class Workspace {
     });
   }
 }
+
+const DEMO_ACTOR: Actor = { kind: 'demo', workspace: 'demo', userId: null, name: 'Demo user', email: null, role: 'admin', branches: null };
 
 const storage = new AsyncLocalStorage<Workspace>();
 
@@ -234,7 +249,7 @@ async function loadAggregate(db: Database, orgId: string, id: string): Promise<O
       ? db.query<Record<string, unknown>>('select investigated_findings, blockers from audit_runs where org_id = $1 and audit_run_id = $2', [orgId, r.current_audit_run_id])
       : Promise.resolve({ rows: [] as Record<string, unknown>[], rowCount: 0 }),
     r.current_audit_run_id
-      ? db.query<Record<string, unknown>>('select review_id, reviewed_by, decision, decided_at, note from finance_reviews where org_id = $1 and audit_run_id = $2', [orgId, r.current_audit_run_id])
+      ? db.query<Record<string, unknown>>('select review_id, reviewed_by, reviewed_by_user_id, decision, decided_at, note from finance_reviews where org_id = $1 and audit_run_id = $2', [orgId, r.current_audit_run_id])
       : Promise.resolve({ rows: [] as Record<string, unknown>[], rowCount: 0 }),
     r.current_audit_run_id
       ? db.query<Record<string, unknown>>(`select f.finding_type, f.product_key, fd.status, fd.note from finding_decisions fd join findings f using (finding_id)
@@ -288,7 +303,8 @@ async function loadAggregate(db: Database, orgId: string, id: string): Promise<O
     rec.investigatedFindings = runRow.investigated_findings as StoredReconciliation['investigatedFindings'];
     rec.blockers = runRow.blockers as string[];
     rec.review = reviewRow ? omitNull({
-      decision: reviewRow.decision as 'approve' | 'hold', reviewedBy: String(reviewRow.reviewed_by), decidedAt: iso(reviewRow.decided_at),
+      decision: reviewRow.decision as 'approve' | 'hold', reviewedBy: String(reviewRow.reviewed_by), reviewedByUserId: text(reviewRow.reviewed_by_user_id) ?? undefined,
+      decidedAt: iso(reviewRow.decided_at),
       note: text(reviewRow.note) ?? undefined,
       findingDecisions: decisions.rows.map((x) => omitNull({ type: String(x.finding_type), productKey: String(x.product_key), status: String(x.status), note: text(x.note) ?? undefined })),
     }) : null;
@@ -364,9 +380,9 @@ async function writeAudit(sql: Sql, orgId: string, rec: StoredReconciliation) {
     }
   }
   if (!rec.review) return;
-  const review = await sql.query<{ review_id: string }>(`insert into finance_reviews (org_id, reconciliation_id, audit_run_id, reviewed_by, decision, decided_at, note)
-    values ($1,$2,$3,$4,$5,$6,$7) on conflict (audit_run_id) do nothing returning review_id`,
-    [orgId, rec.id, rec.auditRunId, rec.review.reviewedBy, rec.review.decision, rec.review.decidedAt, rec.review.note ?? null]);
+  const review = await sql.query<{ review_id: string }>(`insert into finance_reviews (org_id, reconciliation_id, audit_run_id, reviewed_by, decision, decided_at, note, reviewed_by_user_id)
+    values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (audit_run_id) do nothing returning review_id`,
+    [orgId, rec.id, rec.auditRunId, rec.review.reviewedBy, rec.review.decision, rec.review.decidedAt, rec.review.note ?? null, rec.review.reviewedByUserId ?? null]);
   const reviewId = review.rows[0]?.review_id;
   if (!reviewId) return;
   for (const [index, d] of rec.review.findingDecisions.entries()) {
@@ -463,15 +479,16 @@ export async function insertIdempotency(sql: Sql, orgId: string, scope: string, 
 
 // ── Binding a workspace to each API request ─────────────────────────────────
 
-export function bindWorkspace(db: Database, identify: (authorization: string | undefined, cookie: string | undefined) => string | null, demo: boolean): RequestHandler {
+export function bindWorkspace(db: Database, identify: Identify, demo: boolean): RequestHandler {
   return async (req, res, next) => {
-    const tenant = identify(req.get('Authorization'), req.get('Cookie'));
-    if (!tenant) {
-      res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Sign in to the workspace', requestId: res.locals.requestId } });
-      return;
-    }
     try {
-      const ws = new Workspace(db, await organisation(db, tenant, demo), demo ? 'demo' : 'workspace');
+      const actor = await identify(req.get('Authorization'), req.get('Cookie'));
+      if (!actor) {
+        res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Sign in to the workspace', requestId: res.locals.requestId } });
+        return;
+      }
+      res.locals.actor = actor;
+      const ws = new Workspace(db, await organisation(db, actor.workspace, demo), demo ? 'demo' : 'workspace', actor);
       if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
         const send = res.json.bind(res);
         res.json = (value) => {

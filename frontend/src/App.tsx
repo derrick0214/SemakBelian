@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchSavedReconciliations, type AiFeatures } from './services/api';
+import { ApiError, fetchSavedReconciliations, signIn, type AiFeatures } from './services/api';
+import { ActorContext, canDecide, ROLE_LABELS, type Actor, type Session } from './session';
 import { ErrorBox, needsYou } from './ui';
 import { Dashboard } from './pages/Dashboard';
 import { CheckDelivery } from './pages/CheckDelivery';
 import { ReconciliationList } from './pages/ReconciliationList';
 import { Reconciliation } from './pages/Reconciliation';
 import { AgentActivity, Prices } from './pages/Insights';
+import { Account, People } from './pages/People';
 
-type Session = { authRequired: boolean; workspace: string | null; features?: AiFeatures };
 const NO_AI: AiFeatures = { aiPairing: false, aiNarrative: false, aiInsights: false, aiVision: false };
 
 /** Routes live in the hash (#/check, #/r/<id>), so the server needs no route config and links survive a reload. */
@@ -25,50 +26,78 @@ function useRoute() {
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => {
+  const load = useCallback(() => {
     fetch('/api/v1/session')
       .then(async (res) => { if (!res.ok) throw new Error('Could not reach the SemakBelian server'); setSession(await res.json()); })
       .catch((e: Error) => setError(e.message));
   }, []);
+  useEffect(load, [load]);
   if (!session) return <main className="signin">{error ? <ErrorBox message={error} /> : <p className="soft">Loading…</p>}</main>;
-  if (session.authRequired && !session.workspace) return <SignIn onSignedIn={setSession} />;
-  return <Shell session={session} onSignedOut={() => setSession({ authRequired: true, workspace: null })} />;
+  if ((session.authRequired && !session.actor) || signingIn) {
+    return <SignIn tokenAllowed={session.authRequired} onCancel={signingIn ? () => setSigningIn(false) : undefined}
+      onSignedIn={(s) => { setSigningIn(false); setSession(s); window.location.hash = '/'; }} />;
+  }
+  return (
+    <ActorContext.Provider value={session.actor ?? DEMO_ACTOR}>
+      <Shell session={session} onSignIn={() => setSigningIn(true)} onSignedOut={() => { window.location.hash = '/'; load(); }} />
+    </ActorContext.Provider>
+  );
 }
 
-function SignIn({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
+const DEMO_ACTOR: Actor = { kind: 'demo', name: 'Demo user', email: null, role: 'admin', branches: null };
+
+function SignIn({ tokenAllowed, onSignedIn, onCancel }: { tokenAllowed: boolean; onSignedIn: (s: Session) => void; onCancel?: () => void }) {
+  const [useToken, setUseToken] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return (
     <main className="signin">
       <div className="brand"><img src="/semakbelian-logo.png" alt="SemakBelian" /></div>
-      <h1>Sign in to your workspace</h1>
-      <p className="lede">Use the workspace token your administrator gave you.</p>
+      <h1>Sign in</h1>
+      <p className="lede">{useToken ? 'The workspace token signs you in as the workspace owner. Use it to add the first people, then sign in with your own account.'
+        : 'Use the email and password your admin set up for you.'}</p>
       <form onSubmit={async (event) => {
         event.preventDefault();
         setBusy(true); setError('');
         try {
-          const res = await fetch('/api/v1/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
-          if (!res.ok) throw new Error('That token does not open a workspace. Check it and try again.');
-          onSignedIn(await res.json());
-        } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+          onSignedIn(await signIn(useToken ? { token } : { email, password }));
+        } catch (e) {
+          const err = e as ApiError;
+          setError(err.status === 401 ? (useToken ? 'That token does not open a workspace. Check it and try again.' : 'Email or password is wrong.') : err.message);
+        } finally { setBusy(false); }
       }}>
-        <label className="field">Workspace token<input id="workspace-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} required autoComplete="current-password" /></label>
+        {useToken ? (
+          <label className="field">Workspace token<input id="workspace-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} required autoComplete="off" /></label>
+        ) : (
+          <>
+            <label className="field">Email<input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username" /></label>
+            <label className="field">Password<input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" /></label>
+          </>
+        )}
         <button className="btn" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
         {error && <ErrorBox message={error} />}
       </form>
+      <div className="switch">
+        {tokenAllowed && <button className="linkish" onClick={() => { setUseToken(!useToken); setError(''); }}>{useToken ? 'Sign in with email instead' : 'Sign in with a workspace token instead'}</button>}
+        {onCancel && <button className="linkish" onClick={onCancel}>Back to the demo</button>}
+      </div>
     </main>
   );
 }
 
-function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
+function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn: () => void; onSignedOut: () => void }) {
+  const actor = session.actor ?? DEMO_ACTOR;
   const [route, go] = useRoute();
   const [waiting, setWaiting] = useState(0);
   const ai = session.features ?? NO_AI;
   const refreshCount = useCallback(() => {
-    fetchSavedReconciliations().then((r) => setWaiting(r.filter((x) => needsYou(x.status)).length)).catch(() => undefined);
-  }, []);
+    fetchSavedReconciliations().then((r) => setWaiting(r.filter((x) => needsYou(x.status, canDecide(actor))).length)).catch(() => undefined);
+  }, [actor]);
   useEffect(refreshCount, [refreshCount, route]);
   const signOut = async () => { await fetch('/api/v1/session', { method: 'DELETE' }).catch(() => undefined); onSignedOut(); };
 
@@ -84,6 +113,8 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
   else if (route === '/all') page = <ReconciliationList mode="all" go={go} />;
   else if (route === '/prices') page = <Prices aiInsights={ai.aiInsights} />;
   else if (route === '/agents') page = <AgentActivity go={go} />;
+  else if (route === '/people' && actor.role === 'admin') page = <People />;
+  else if (route === '/account' && actor.kind === 'user') page = <Account />;
   else page = <Dashboard go={go} />;
 
   return (
@@ -99,9 +130,17 @@ function Shell({ session, onSignedOut }: { session: Session; onSignedOut: () => 
         </nav>
         <nav className="nav" aria-label="Cost intelligence"><h4>Cost intelligence</h4>{link('/prices', 'prices', 'Prices and savings')}</nav>
         <nav className="nav" aria-label="Agents"><h4>Agents</h4>{link('/agents', 'agents', 'Agent activity')}</nav>
+        {actor.role === 'admin' && <nav className="nav" aria-label="Workspace"><h4>Workspace</h4>{link('/people', 'people', 'People')}</nav>}
         <div className="foot">
           {!session.authRequired && <span>Synthetic sample data only</span>}
-          {session.authRequired && <button className="linkish" onClick={signOut}>Sign out</button>}
+          <div className="me">
+            <b>{actor.name}</b>
+            <span>{ROLE_LABELS[actor.role]}{actor.branches ? `, ${actor.branches.join(', ')}` : ''}</span>
+          </div>
+          {actor.kind === 'user' && <a href="#/account">Your password</a>}
+          {actor.kind === 'demo'
+            ? <button className="linkish" onClick={onSignIn}>Sign in with an account</button>
+            : <button className="linkish" onClick={signOut}>Sign out</button>}
         </div>
       </aside>
       <main>{page}</main>

@@ -36,6 +36,10 @@ node -e "const r=()=>require('crypto').randomBytes(24).toString('hex');console.l
 
 输出整段就是 `SEMAK_TENANTS` 的值。令牌只放在部署平台的环境变量里，不要提交到仓库或贴进聊天。把各自的令牌分别发给负责 A、B 两家的组员。
 
+令牌登录后是该企业的所有者（管理员）。在左侧 **People** 里给每个人建个人账号（财务、分店经理或管理员），系统生成一个初始密码，当面或电话告诉对方；之后大家用邮箱和密码登录，审批和修改都按账号记名。令牌只留给管理员备用，不再给日常使用的人。
+
+Render 在代理后面，`render.yaml` 设了 `TRUST_PROXY=1`，登录失败的限流才按访客的真实地址计算（每个邮箱 15 分钟内 8 次，每个地址 30 次）。
+
 ## 2b. ILMU API key（可选）
 
 AI 功能（扫描件识别、商品配对、异常说明和供应商沟通稿、采购分析）需要 ILMU API key。在 [ILMU Console](https://console.ilmu.ai/dashboard/keys) 为测试环境单独创建一个 key（例如 `semakbelian-render`），只填在 Render 的 `ILMU_API_KEY` 环境变量里。不填时 AI 按钮不显示，扫描件只用本地 OCR，其他流程照常。
@@ -79,4 +83,4 @@ BASE_URL=... TOKEN_A=... TOKEN_B=... node backend/demo-data/verify-deployment.mj
 - 数据存在正式业务表里（`backend/database/migrations/001_core_schema.sql`），应用启动时自动建表。旧版的 JSONB 快照会在第一次启动时自动搬进新表，旧表改名为 `semak_workspace_state_v1` 保留。
 - 两人同时修改**同一条**核对记录，后提交的一方会收到 `409 STATE_CONFLICT`，刷新后重试即可；改不同的记录互不影响。
 - 原始 PDF 暂时存在 PostgreSQL 的 `document_files` 表里。Neon 免费版每个项目 1 GB，测试够用；接收真实单据前改用私有对象存储。
-- 没有个人账号和角色，令牌按企业共享；审批人、修改人按填写的名字记录。接收真实单据之前要先完成个人账号。
+- 个人账号已上线：管理员、财务、分店经理三种角色。用令牌登录的所有者和演示模式访客仍按填写的名字记录。还没有邮件找回密码，忘记密码由管理员在 People 里重置。

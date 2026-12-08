@@ -12,6 +12,9 @@ services:
       # JSON array of workspaces: [{"id":"cafe-a","token":"<32+ random characters>"}, ...]
       - key: SEMAK_TENANTS
         sync: false
+      # Render runs behind a proxy: count failed sign-ins by the visitor's address, not the proxy's.
+      - key: TRUST_PROXY
+        value: "1"
       - key: OCR_ENABLED
         value: "1"
       # ILMU API key for AI product pairing. Leave empty to run without AI.

@@ -8,7 +8,8 @@ import reconciliationsRouter from './routes/reconciliations.js';
 import { migrate, openDatabase } from './services/database.service.js';
 import { migrateLegacyState } from './services/legacy-migration.service.js';
 import { bindWorkspace, insertPrice, organisation } from './services/workspace.service.js';
-import { cookieName, workspaceAccess } from './services/workspace-access.service.js';
+import { access } from './services/accounts.service.js';
+import { peopleRoutes, sessionRoutes } from './routes/accounts.js';
 import { ilmuConfig } from './services/ilmu.service.js';
 
 const app = express();
@@ -26,9 +27,9 @@ app.get('/api/v1/health', (_req, res) => {
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const databaseDirectory = process.env.PGLITE_DIR?.trim();
 const persistent = Boolean(databaseUrl || databaseDirectory);
-const identify = persistent ? workspaceAccess(process.env.SEMAK_TENANTS) : () => 'demo';
 // Demo mode runs on an in-memory database, so every mode uses the same SQL storage.
 const database = await openDatabase(databaseUrl, databaseDirectory);
+const auth = access(database, persistent, process.env.SEMAK_TENANTS);
 try {
   const applied = await migrate(database);
   if (applied.length) console.log('Applied database migrations: ' + applied.join(', '));
@@ -51,26 +52,9 @@ function aiFeatures() {
   const config = ilmuConfig();
   return { aiPairing: Boolean(config), aiNarrative: Boolean(config), aiInsights: Boolean(config), aiVision: Boolean(config?.visionModel) };
 }
-const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, secure: process.env.NODE_ENV === 'production', path: '/api/v1' };
-
-app.get('/api/v1/session', (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.json({ authRequired: persistent, workspace: identify(req.get('Authorization'), req.get('Cookie')), features: aiFeatures() });
-});
-app.post('/api/v1/session', (req, res) => {
-  const token = req.body?.token;
-  const workspace = persistent && typeof token === 'string' ? identify('Bearer ' + token, undefined) : null;
-  if (!workspace) {
-    res.status(401).json({ error: { code: 'UNAUTHENTICATED', message: 'Workspace token is invalid', requestId: res.locals.requestId } });
-    return;
-  }
-  res.set('Cache-Control', 'no-store');
-  res.cookie(cookieName, token, cookieOptions).json({ authRequired: true, workspace, features: aiFeatures() });
-});
-app.delete('/api/v1/session', (_req, res) => {
-  res.clearCookie(cookieName, cookieOptions).status(204).end();
-});
-app.use('/api/v1', bindWorkspace(database, identify, !persistent), reconciliationsRouter);
+app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false);
+app.use('/api/v1', sessionRoutes(database, auth, persistent, aiFeatures));
+app.use('/api/v1', bindWorkspace(database, auth.identify, !persistent), peopleRoutes(database), reconciliationsRouter);
 
 app.use('/api/v1', (_req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint', requestId: res.locals.requestId } });

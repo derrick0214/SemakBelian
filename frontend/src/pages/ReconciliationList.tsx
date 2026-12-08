@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchSavedReconciliations, type SavedReconciliation } from '../services/api';
 import { ago, CopyTabs, ErrorBox, FINDING_TITLES, money, needsYou, positive, Status } from '../ui';
+import { canDecide, useActor } from '../session';
 import './pages.css';
 
 function why(r: SavedReconciliation) {
@@ -31,12 +32,13 @@ export function Queue({ records, go }: { records: SavedReconciliation[]; go: (pa
 }
 
 export function ReconciliationList({ mode, go }: { mode: 'review' | 'all'; go: (path: string) => void }) {
+  const decides = canDecide(useActor());
   const [records, setRecords] = useState<SavedReconciliation[] | null>(null);
   const [error, setError] = useState('');
   useEffect(() => { fetchSavedReconciliations().then(setRecords).catch((e: Error) => setError(e.message)); }, []);
   if (error) return <ErrorBox message={error} />;
   if (!records) return <p className="soft">Loading…</p>;
-  const shown = mode === 'review' ? records.filter((r) => needsYou(r.status)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : records;
+  const shown = mode === 'review' ? records.filter((r) => needsYou(r.status, decides)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : records;
   return (
     <>
       <h1>{mode === 'review' ? 'To review' : 'All reconciliations'}</h1>

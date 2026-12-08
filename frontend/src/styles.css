@@ -121,3 +121,4 @@ textarea.note { width: 100%; border: 1px solid var(--rule); background: #F7F9F8;
 .signin form { display: grid; gap: 14px; margin-top: 8px; }
 .signin .brand { padding: 0; margin-bottom: 18px; }
 .signin .brand img { width: 240px; }
+.field select { border: none; border-bottom: 1.5px solid var(--ink); background: transparent; padding: 4px 0 6px; font-size: 18px; font-weight: 600; color: var(--ink); }

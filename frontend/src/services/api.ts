@@ -136,7 +136,7 @@ export interface ReviewResponse {
 
 export async function submitReview(
   reconciliationId: string,
-  body: { auditRunId: string; expectedRevision: number; decision: 'approve' | 'hold'; reviewedBy: string; receiptConfirmed: boolean; note?: string; findingDecisions: Array<{ productKey: string; type: string; status: string; note?: string }> },
+  body: { auditRunId: string; expectedRevision: number; decision: 'approve' | 'hold'; reviewedBy?: string; receiptConfirmed: boolean; note?: string; findingDecisions: Array<{ productKey: string; type: string; status: string; note?: string }> },
   idempotencyKey = newIdempotencyKey(),
 ): Promise<ReviewResponse> {
   return handle(await fetch(`${BASE}/reconciliations/${reconciliationId}/reviews`, {
@@ -213,7 +213,7 @@ export interface ReconciliationDetail {
   createdAt: string;
   findings?: InvestigatedFinding[];
   blockers?: string[];
-  review?: { decision: 'approve' | 'hold'; reviewedBy: string; decidedAt: string; note?: string; findingDecisions: Array<{ type: string; productKey: string; status: string; note?: string }> } | null;
+  review?: { decision: 'approve' | 'hold'; reviewedBy: string; reviewedByUserId?: string; decidedAt: string; note?: string; findingDecisions: Array<{ type: string; productKey: string; status: string; note?: string }> } | null;
 }
 
 export interface SavedReconciliation {
@@ -339,4 +339,39 @@ export async function confirmConversion(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }));
+}
+
+// ── Accounts ────────────────────────────────────────────────────────────────
+
+export interface Person {
+  id: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'finance' | 'branch_manager';
+  branches: string[];
+  disabled: boolean;
+  createdAt: string;
+}
+
+const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+export async function signIn(body: { email: string; password: string } | { token: string }) {
+  return handle<import('../session').Session>(await fetch(`${BASE}/session`, json('POST', body)));
+}
+
+export async function fetchPeople(): Promise<Person[]> {
+  return (await handle<{ people: Person[] }>(await fetch(`${BASE}/people`))).people;
+}
+
+export async function addPerson(body: { email: string; name: string; role: Person['role']; branches: string[]; password: string }): Promise<Person[]> {
+  return (await handle<{ people: Person[] }>(await fetch(`${BASE}/people`, json('POST', body)))).people;
+}
+
+export async function updatePerson(id: string, body: Partial<Pick<Person, 'name' | 'role' | 'branches' | 'disabled'>> & { password?: string }): Promise<Person[]> {
+  return (await handle<{ people: Person[] }>(await fetch(`${BASE}/people/${id}`, json('PATCH', body)))).people;
+}
+
+export async function changeOwnPassword(currentPassword: string, newPassword: string) {
+  const res = await fetch(`${BASE}/me/password`, json('POST', { currentPassword, newPassword }));
+  if (!res.ok) await handle(res);
 }

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { uploadDocuments, type DocumentRole } from '../services/api';
 import { ErrorBox, ROLE_NAMES } from '../ui';
+import { useActor } from '../session';
 import './pages.css';
 
 const PURPOSE: Record<DocumentRole, string> = {
@@ -34,16 +35,18 @@ function Slot({ role, file, onFile }: { role: DocumentRole; file?: File; onFile:
 
 export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (path: string) => void }) {
   const [files, setFiles] = useState<Partial<Record<DocumentRole, File>>>({});
-  const [branchId, setBranchId] = useState('');
+  const actor = useActor();
+  const own = actor.branches;
+  const [branchId, setBranchId] = useState(own?.length === 1 ? own[0] : '');
   const [supplierId, setSupplierId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const missing = (['po', 'do', 'invoice'] as const).filter((r) => !files[r]);
-  const needsCodes = persistent && (!branchId.trim() || !supplierId.trim());
+  const needsCodes = (persistent && (!branchId.trim() || !supplierId.trim())) || (Boolean(own) && !branchId);
   const start = async () => {
     setBusy(true); setError('');
     try {
-      const res = await uploadDocuments(files, persistent ? { branchId, supplierId } : undefined);
+      const res = await uploadDocuments(files, persistent ? { branchId, supplierId } : own ? { branchId, supplierId: '' } : undefined);
       go('/r/' + res.reconciliationId);
     } catch (e) {
       setError((e as Error).message);
@@ -56,10 +59,15 @@ export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (pa
       <p className="lede">Add the purchase order, the signed delivery order and the supplier's invoice for one purchase. SemakBelian reads all three, matches each line and shows you anything that does not add up.</p>
       <div className="two-cols upload-cols">
         <div>
-          {persistent && (
+          {(persistent || own) && (
             <div className="fields">
-              <label className="field">Branch<input value={branchId} onChange={(e) => setBranchId(e.target.value)} maxLength={80} placeholder="Subang" /></label>
-              <label className="field">Supplier<input value={supplierId} onChange={(e) => setSupplierId(e.target.value)} maxLength={80} placeholder="ABC Supplies" /></label>
+              {own ? (
+                <label className="field">Branch<select value={branchId} onChange={(e) => setBranchId(e.target.value)} aria-label="Branch">
+                  {own.length > 1 && <option value="">Choose your branch</option>}
+                  {own.map((b) => <option key={b} value={b}>{b}</option>)}
+                </select></label>
+              ) : <label className="field">Branch<input value={branchId} onChange={(e) => setBranchId(e.target.value)} maxLength={80} placeholder="Subang" /></label>}
+              {persistent && <label className="field">Supplier<input value={supplierId} onChange={(e) => setSupplierId(e.target.value)} maxLength={80} placeholder="ABC Supplies" /></label>}
             </div>
           )}
           <div className="slots">

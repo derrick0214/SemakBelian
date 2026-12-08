@@ -1,3 +1,4 @@
+import { useActor, canDecide } from '../session';
 import { useEffect, useState } from 'react';
 import {
   fetchReconciliation,
@@ -23,6 +24,7 @@ const FIELDS = ['quantity', 'unitPrice', 'netAmount', 'unit', 'rawName'] as cons
 
 /** Line corrections, AI pairing and unit conversions. Embedded in the reconciliation page, which shows the originals and totals itself. */
 export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onInputChanged }: { reconciliationId: string; aiPairing?: boolean; onInputChanged: () => void }) {
+  const actor = useActor();
   const [detail, setDetail] = useState<ReconciliationDetail | null>(null);
   const [activeRole, setActiveRole] = useState<Role>('invoice');
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -60,7 +62,7 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
       });
     if (changes.length === 0) { setError('No edits to save.'); setBusy(false); return; }
     try {
-      const res = await patchInputs(reconciliationId, { expectedRevision: detail.revision, changedBy: 'finance-demo-user', changes });
+      const res = await patchInputs(reconciliationId, { expectedRevision: detail.revision, changedBy: actor.name, changes });
       onInputChanged();
       setEdits({});
       setNotice(`Saved ${res.snapshot ? 'and re-matched' : ''} — input version v${res.inputVersion}, revision r${res.revision}. Original values preserved in change history.`);
@@ -75,7 +77,7 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
   const submitConversion = async () => {
     setBusy(true); setError(null); setNotice(null);
     try {
-      await confirmConversion(reconciliationId, { ...conv, expectedRevision: detail.revision, confirmedBy: 'finance-demo-user' });
+      await confirmConversion(reconciliationId, { ...conv, expectedRevision: detail.revision, confirmedBy: actor.name });
       onInputChanged();
       setNotice(`Conversion confirmed: 1 ${conv.fromUnit} = ${conv.numerator}/${conv.denominator} ${conv.toUnit}. Lines re-matched.`);
       await load();
@@ -110,7 +112,7 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
     setBusy(true); setError(null); setNotice(null);
     try {
       const res = await patchInputs(reconciliationId, {
-        expectedRevision: detail.revision, changedBy: 'finance-demo-user',
+        expectedRevision: detail.revision, changedBy: actor.name,
         changes: picked.map((s) => ({ role: s.role, lineNumber: s.lineNumber, field: 'productId' as const, value: s.productKey,
           reason: `ILMU ${pairing.model} pairing (${s.confidence}) confirmed: ${s.reason}`.slice(0, 200) })),
       });
@@ -225,8 +227,9 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
         </div>
       )}
 
-      {/* Packaging conversion confirmation */}
-      <div style={{ margin: '1rem 0', padding: '0.75rem', background: '#f2f6fa', borderRadius: 8 }}>
+      {/* Packaging conversion confirmation (finance only) */}
+      {!canDecide(actor) && <p className="muted small" style={{ margin: '1rem 0' }}>A packaging conversion, such as 1 CTN = 12 BTL, is confirmed by finance.</p>}
+      {canDecide(actor) && <div style={{ margin: '1rem 0', padding: '0.75rem', background: '#f2f6fa', borderRadius: 8 }}>
         <strong style={{ fontSize: '0.85rem' }}>Confirm packaging conversion</strong>
         <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.5rem' }}>
           <input placeholder="Product key (exact line name)" value={conv.productKey} onChange={(e) => setConv({ ...conv, productKey: e.target.value })} style={{ flex: 2, minWidth: 200, padding: '0.35rem 0.5rem', borderRadius: 6, border: '1px solid #c3d2e0' }} />
@@ -240,7 +243,7 @@ export function InputReviewWorkspace({ reconciliationId, aiPairing = false, onIn
           <button onClick={submitConversion} disabled={busy || !conv.productKey}>Confirm</button>
         </div>
         <p className="muted" style={{ marginTop: '0.4rem' }}>Example: product "Cooking Oil 5L", 1 CTN = 12/1 BTL. Denominator must be &gt; 0 (contract §3).</p>
-      </div>
+      </div>}
 
       {/* Change history */}
       {detail.inputChanges && detail.inputChanges.length > 0 && (

@@ -54,7 +54,7 @@ export interface StoredReconciliation {
   investigatedFindings?: InvestigatedFinding[];
   blockers?: string[];
   /** Finance review bound to the current audit run. */
-  review?: { decision: 'approve' | 'hold'; reviewedBy: string; decidedAt: string; note?: string; findingDecisions: Array<{ productKey: string; type: string; status: string; note?: string }> } | null;
+  review?: { decision: 'approve' | 'hold'; reviewedBy: string; reviewedByUserId?: string; decidedAt: string; note?: string; findingDecisions: Array<{ productKey: string; type: string; status: string; note?: string }> } | null;
   /** Per-document line provenance from extraction. */
   lineEvidence?: Record<string, Array<{ lineNumber: number; sourcePage: number; sourceText: string }>>;
   /** Original uploaded files for authorized preview. */
@@ -81,6 +81,23 @@ function isoPurchaseDate(value: string | null | undefined) {
 
 function error(res: Response, status: number, code: string, message: string, details?: unknown) {
   return res.status(status).json({ error: { code, message, requestId: res.locals.requestId, ...(details ? { details } : {}) } });
+}
+
+/**
+ * The name a change is recorded under. A signed-in person is recorded by their account name, whatever
+ * the request says; the workspace owner and demo visitors type the name (the field the request names).
+ */
+function signedName(value: unknown) {
+  const actor = workspace().actor;
+  if (actor.kind === 'user') return actor.name;
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null;
+}
+
+/** Only finance and admins approve, hold or confirm packaging conversions. */
+function financeOnly(res: Response) {
+  if (workspace().actor.role !== 'branch_manager') return false;
+  error(res, 403, 'FORBIDDEN', 'Only finance can do this. Ask a finance colleague to review this invoice.');
+  return true;
 }
 
 /** Rejects a write that was prepared against an older version of the record. */
@@ -195,11 +212,14 @@ router.post('/reconciliations', upload.fields([
 
   const id = nextId();
   const demo = workspace().mode === 'demo';
-  const branchId = demo ? 'branch-subang' : req.body?.branchId;
-  const supplierId = demo ? 'supplier-a' : req.body?.supplierId;
+  // Demo mode files uploads under a sample branch and supplier unless the request names them.
+  const given = (value: unknown) => (typeof value === 'string' && value.trim() ? value : undefined);
+  const branchId = demo ? given(req.body?.branchId) ?? 'branch-subang' : req.body?.branchId;
+  const supplierId = demo ? given(req.body?.supplierId) ?? 'supplier-a' : req.body?.supplierId;
   if ([branchId, supplierId].some((value) => typeof value !== 'string' || !value.trim() || value.length > 80)) {
     return error(res, 400, 'VALIDATION_ERROR', 'Enter the branch and supplier codes');
   }
+  if (!workspace().sees(branchId)) return error(res, 403, 'FORBIDDEN', 'You can check deliveries only for your own branches');
   const rec: StoredReconciliation = {
     id, branchId: branchId.trim(), supplierId: supplierId.trim(), status: 'extracting', revision: 1, inputVersion: 1, input: null, snapshot: null,
     ruleVersion: RULE_VERSION, extraction: {}, createdAt: new Date().toISOString(), inputChanges: [],
@@ -273,7 +293,8 @@ router.patch('/reconciliations/:id/inputs', idempotent, async (req, res) => {
     expectedRevision?: number;
     changes?: Array<{ role: 'po' | 'do' | 'invoice'; lineNumber: number; field: 'quantity' | 'unitPrice' | 'netAmount' | 'unit' | 'rawName' | 'productId'; value: string | null; reason?: string }>;
   };
-  if (typeof changedBy !== 'string' || !changedBy.trim()) return error(res, 400, 'VALIDATION_ERROR', 'changedBy is required');
+  const changer = signedName(changedBy);
+  if (!changer) return error(res, 400, 'VALIDATION_ERROR', 'changedBy is required');
   if (!Array.isArray(changes) || changes.length === 0) {
     return error(res, 400, 'VALIDATION_ERROR', 'changes array is required');
   }
@@ -305,7 +326,7 @@ router.patch('/reconciliations/:id/inputs', idempotent, async (req, res) => {
     (line as unknown as Record<string, string | null>)[change.field] = change.value;
     history.push({
       at: new Date().toISOString(),
-      changedBy,
+      changedBy: changer,
       role: change.role,
       lineNumber: change.lineNumber,
       field: change.field,
@@ -341,9 +362,11 @@ router.post('/reconciliations/:id/conversions', idempotent, async (req, res) => 
   if (!rec) return error(res, 404, 'NOT_FOUND', `Reconciliation ${req.params.id} not found`);
   if (revisionMismatch(res, rec, req.body?.expectedRevision, true, 'editing')) return;
   if (rec.status === 'approved') return error(res, 409, 'READ_ONLY', 'Approved reconciliations are read-only');
-  const { productKey, fromUnit, toUnit, numerator, denominator, confirmedBy } = req.body as {
+  if (financeOnly(res)) return;
+  const { productKey, fromUnit, toUnit, numerator, denominator } = req.body as {
     productKey?: string; fromUnit?: string; toUnit?: string; numerator?: string; denominator?: string; confirmedBy?: string;
   };
+  const confirmedBy = signedName(req.body?.confirmedBy) ?? undefined;
   if (!productKey || !fromUnit || !toUnit || !numerator || !denominator || !confirmedBy ||
       [productKey, fromUnit, toUnit, numerator, denominator, confirmedBy].some((value) => typeof value !== 'string' || !value.trim())) {
     return error(res, 400, 'VALIDATION_ERROR', 'productKey, fromUnit, toUnit, numerator, denominator, confirmedBy are required');
@@ -516,7 +539,9 @@ router.post('/reconciliations/:id/reviews', idempotent, async (req, res) => {
   if (!decision || !['approve', 'hold'].includes(decision)) {
     return error(res, 400, 'VALIDATION_ERROR', 'decision must be "approve" or "hold"');
   }
-  if (typeof reviewedBy !== 'string' || !reviewedBy.trim()) return error(res, 400, 'VALIDATION_ERROR', 'reviewedBy is required');
+  if (financeOnly(res)) return;
+  const reviewer = signedName(reviewedBy);
+  if (!reviewer) return error(res, 400, 'VALIDATION_ERROR', 'reviewedBy is required');
   if (note !== undefined && typeof note !== 'string') return error(res, 400, 'VALIDATION_ERROR', 'note must be text');
   // Optimistic concurrency: review must target the current snapshot.
   if (auditRunId !== rec.auditRunId) {
@@ -555,7 +580,7 @@ router.post('/reconciliations/:id/reviews', idempotent, async (req, res) => {
     if (alreadyApproved) return error(res, 409, 'DUPLICATE_INVOICE', 'This supplier invoice has already been approved');
   }
 
-  rec.review = { decision, reviewedBy, decidedAt: new Date().toISOString(), note, findingDecisions: decisions };
+  rec.review = { decision, reviewedBy: reviewer, ...(workspace().actor.userId ? { reviewedByUserId: workspace().actor.userId! } : {}), decidedAt: new Date().toISOString(), note, findingDecisions: decisions };
   rec.status = decision === 'approve' ? 'approved' : 'on_hold';
   rec.revision += 1;
 

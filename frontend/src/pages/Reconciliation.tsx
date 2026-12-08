@@ -4,6 +4,7 @@ import {
   type AiLanguage, type AuditNarrativeResponse, type DocumentLine, type DocumentRole, type InvestigatedFinding, type ReconciliationDetail,
 } from '../services/api';
 import { InputReviewWorkspace } from '../components/InputReviewWorkspace';
+import { canDecide, namedByAccount, useActor } from '../session';
 import { ErrorBox, FINDING_TITLES, money, positive, ROLE_NAMES, ROLE_SHORT, Status } from '../ui';
 import './pages.css';
 
@@ -201,15 +202,18 @@ function Decision({ detail, onDone }: { detail: ReconciliationDetail; onDone: (d
   const findings = detail.findings ?? [];
   const [decisions, setDecisions] = useState<Record<string, string>>({});
   const [note, setNote] = useState('');
+  const actor = useActor();
+  const named = namedByAccount(actor);
   const [reviewer, setReviewer] = useState('');
+  const signer = named ? actor.name : reviewer.trim();
   const [receipt, setReceipt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const s = detail.snapshot;
   const blocked = findings.filter((f) => HARD.includes(f.type));
   const unexplained = findings.filter((f) => decisions[findingKey(f)] !== 'explained');
-  const canApprove = Boolean(s?.comparableLineCount && !s.unmatchedLines.length && receipt && reviewer.trim() && !blocked.length && !unexplained.length && (findings.length === 0 || note.trim()));
-  const why = !receipt ? 'Tick that you have seen the signed delivery order.' : !reviewer.trim() ? 'Enter your name.'
+  const canApprove = Boolean(s?.comparableLineCount && !s.unmatchedLines.length && receipt && signer && !blocked.length && !unexplained.length && (findings.length === 0 || note.trim()));
+  const why = !receipt ? 'Tick that you have seen the signed delivery order.' : !signer ? 'Enter your name.'
     : blocked.length ? 'Resolve the missing evidence or units first. Hold it until then.'
     : unexplained.length ? 'Mark each finding as explained, with a note, to approve.' : findings.length && !note.trim() ? 'Add a note explaining the findings.' : '';
   const submit = async (decision: 'approve' | 'hold') => {
@@ -217,7 +221,7 @@ function Decision({ detail, onDone }: { detail: ReconciliationDetail; onDone: (d
     setBusy(true); setError('');
     try {
       await submitReview(detail.id, {
-        auditRunId: detail.auditRunId, expectedRevision: detail.revision, decision, reviewedBy: reviewer.trim() || 'Finance', receiptConfirmed: receipt,
+        auditRunId: detail.auditRunId, expectedRevision: detail.revision, decision, ...(named ? {} : { reviewedBy: signer || 'Finance' }), receiptConfirmed: receipt,
         note: note.trim() || undefined,
         findingDecisions: findings.map((f) => ({ type: f.type, productKey: f.productKey, status: decisions[findingKey(f)] ?? 'needs_information',
           note: decisions[findingKey(f)] === 'explained' ? note.trim() || undefined : undefined })),
@@ -234,15 +238,21 @@ function Decision({ detail, onDone }: { detail: ReconciliationDetail; onDone: (d
         <h2>What the Audit Agent found</h2>
         {findings.length === 0 ? <p className="soft">Every line matches across the three copies.</p> : (
           <div className="ruled">
-            {findings.map((f) => <Finding key={findingKey(f)} f={f} open decision={decisions[findingKey(f)]} onDecide={(v) => setDecisions((p) => ({ ...p, [findingKey(f)]: v }))} />)}
+            {findings.map((f) => <Finding key={findingKey(f)} f={f} open={canDecide(actor)} decision={decisions[findingKey(f)]} onDecide={(v) => setDecisions((p) => ({ ...p, [findingKey(f)]: v }))} />)}
           </div>
         )}
       </section>
-      <section>
+      {!canDecide(actor) ? (
+        <section>
+          <h2>Finance decides</h2>
+          <p className="soft small">The audit is ready. A finance colleague approves or holds this invoice; it is waiting in their list.</p>
+        </section>
+      ) : <section>
         <h2>Your decision</h2>
         <div className="decide">
           <label className="tick"><input type="checkbox" checked={receipt} onChange={(e) => setReceipt(e.target.checked)} /> I have seen the signed delivery order</label>
-          <input className="who" placeholder="Your name" value={reviewer} onChange={(e) => setReviewer(e.target.value)} aria-label="Your name" />
+          {named ? <span className="who-line">Recorded as {actor.name}</span>
+            : <input className="who" placeholder="Your name" value={reviewer} onChange={(e) => setReviewer(e.target.value)} aria-label="Your name" />}
           <textarea className="note" rows={2} placeholder="Note for the record, e.g. what the supplier said" value={note} onChange={(e) => setNote(e.target.value)} />
           <div className="acts">
             <button className="btn ghost" disabled={busy} onClick={() => submit('hold')}>Put on hold</button>
@@ -251,7 +261,7 @@ function Decision({ detail, onDone }: { detail: ReconciliationDetail; onDone: (d
           {why && <span className="why">{why}</span>}
           {error && <ErrorBox message={error} />}
         </div>
-      </section>
+      </section>}
     </>
   );
 }

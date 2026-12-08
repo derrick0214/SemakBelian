@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { fetchAgentRuns, fetchPriceHistory, fetchSavedReconciliations, type AgentRun, type PriceHistoryResponse, type SavedReconciliation } from '../services/api';
 import { ErrorBox, money, needsYou, positive } from '../ui';
 import { Queue } from './ReconciliationList';
+import { canDecide, useActor } from '../session';
 import './pages.css';
 
 const AGENT_NAMES: Record<string, string> = { document: 'Document Agent', audit: 'Audit Agent', intelligence: 'Intelligence Agent' };
@@ -14,6 +15,7 @@ function sum(values: Array<string | null>) {
 }
 
 export function Dashboard({ go }: { go: (path: string) => void }) {
+  const decides = canDecide(useActor());
   const [records, setRecords] = useState<SavedReconciliation[] | null>(null);
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [prices, setPrices] = useState<PriceHistoryResponse | null>(null);
@@ -26,7 +28,7 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
   if (error) return <ErrorBox message={error} />;
   if (!records) return <p className="soft">Loading…</p>;
 
-  const waiting = records.filter((r) => needsYou(r.status)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const waiting = records.filter((r) => needsYou(r.status, decides)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const over = waiting.filter((r) => positive(r.netDifference)).length;
   const differences = sum(records.filter((r) => positive(r.netDifference)).map((r) => r.netDifference));
   const held = sum(records.filter((r) => r.status === 'on_hold' && positive(r.netDifference)).map((r) => r.netDifference));
@@ -36,7 +38,7 @@ export function Dashboard({ go }: { go: (path: string) => void }) {
     <>
       <div className="dash-top">
         <div>
-          <h1>{waiting.length === 0 ? 'Nothing is waiting for you' : waiting.length === 1 ? '1 invoice is waiting for your decision' : `${waiting.length} invoices are waiting for your decision`}</h1>
+          <h1>{waiting.length === 0 ? 'Nothing is waiting for you' : !decides ? `${waiting.length} ${waiting.length === 1 ? 'delivery needs' : 'deliveries need'} your check` : waiting.length === 1 ? '1 invoice is waiting for your decision' : `${waiting.length} invoices are waiting for your decision`}</h1>
           <p className="lede">
             {waiting.length === 0 ? 'Every delivery you checked has been decided. Check a new delivery when the next invoice arrives.'
               : waiting.length === 1 ? (over ? 'It asks for more than was ordered and delivered.' : 'It does not ask for more than was ordered and delivered, but it still needs your check.')

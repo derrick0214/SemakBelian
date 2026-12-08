@@ -1,4 +1,5 @@
 import type { DocumentRole } from './services/api';
+import { canDecide, useActor } from './session';
 
 /** RM with thousands separators; amounts stay decimal strings from the server. */
 export function money(value: string | null | undefined) {
@@ -21,11 +22,13 @@ const STATUS: Record<string, { text: string; tone: 'wait' | 'hold' | 'ok' | 'neu
 };
 
 export function Status({ status }: { status: string }) {
-  const s = STATUS[status] ?? { text: status, tone: 'neutral' as const };
+  const decides = canDecide(useActor());
+  const s = status === 'finance_review' && !decides ? { text: 'Waiting for finance', tone: 'neutral' as const } : STATUS[status] ?? { text: status, tone: 'neutral' as const };
   return <span className={`state ${s.tone}`}>{s.text}</span>;
 }
 
-export const needsYou = (status: string) => ['input_review', 'finance_review', 'failed'].includes(status);
+/** Whether a record waits for the person looking. Only those who decide wait on finance_review. */
+export const needsYou = (status: string, decides = true) => ['input_review', 'failed', ...(decides ? ['finance_review'] : [])].includes(status);
 
 export const FINDING_TITLES: Record<string, string> = {
   QUANTITY_OVERBILLING: 'Billed more than was delivered',

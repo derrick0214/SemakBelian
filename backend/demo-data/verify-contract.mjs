@@ -26,6 +26,7 @@ ajv.addSchema(spec, 'openapi');
 const sources = {
   'src/routes/reconciliations.ts': /router\.(get|post|patch|put|delete)\('([^']+)'/g,
   'src/index.ts': /app\.(get|post|patch|put|delete)\('\/api\/v1([^']+)'/g,
+  'src/routes/accounts.ts': /router\.(get|post|patch|put|delete)\('([^']+)'/g,
 };
 const implemented = new Set();
 for (const [file, pattern] of Object.entries(sources)) {
@@ -489,6 +490,96 @@ try {
   assert.equal(prices.observations.length, 6, 'INV-1002 and the winning INV-1008 approval, 3 lines each');
   await call('GET', '/no-such-endpoint', { tenant: A, expect: 404, code: 'NOT_FOUND' });
   pass('agent runs, price history, unknown endpoint');
+
+  // Personal accounts and roles (workspace C, signed in by its workspace token as the owner)
+  const cookieOf = (res) => res.headers.getSetCookie().map((c) => c.split(';')[0]).find((c) => c.startsWith('semak_session=') && c.length > 20);
+  const as = (cookie) => ({ headers: { Cookie: cookie } });
+  assert.deepEqual((await call('GET', '/people', { tenant: C, expect: 200 })).data.people, []);
+  const person = (email, name, role, branches) => ({ email, name, role, branches, password: 'first-password-' + name.length });
+  await call('POST', '/people', { tenant: C, body: person('not-an-email', 'Nobody', 'finance'), expect: 400, code: 'VALIDATION_ERROR' });
+  await call('POST', '/people', { tenant: C, body: person('ben@c.test', 'Ben', 'branch_manager', []), expect: 400, code: 'VALIDATION_ERROR' });
+  await call('POST', '/people', { tenant: C, body: person('fatimah@c.test', 'Fatimah Finance', 'finance'), expect: 201 });
+  await call('POST', '/people', { tenant: C, body: person('ben@c.test', 'Ben', 'branch_manager', ['Branch-Two']), expect: 201 });
+  const people = (await call('POST', '/people', { tenant: C, body: person('ada@c.test', 'Ada Admin', 'admin'), expect: 201 })).data.people;
+  assert.deepEqual(people.map((p) => [p.name, p.role, p.branches]), [['Ada Admin', 'admin', []], ['Ben', 'branch_manager', ['Branch-Two']], ['Fatimah Finance', 'finance', []]]);
+  await call('POST', '/people', { tenant: C, body: person('FATIMAH@c.test', 'Again', 'finance'), expect: 409, code: 'EMAIL_TAKEN' });
+  await call('POST', '/people', { tenant: A, body: person('fatimah@c.test', 'Other workspace', 'finance'), expect: 409, code: 'EMAIL_TAKEN' });
+  assert.deepEqual((await call('GET', '/people', { tenant: A, expect: 200 })).data.people, [], 'workspace A does not see C\'s people');
+  const signIn = async (email, password, expect = 200) => {
+    const res = await call('POST', '/session', { body: { email, password }, expect });
+    return expect === 200 ? { cookie: cookieOf(res), session: res.data } : res;
+  };
+  await signIn('ben@c.test', 'wrong-password-here', 401);
+  const ben = await signIn('BEN@c.test', 'first-password-3');
+  assert.deepEqual(ben.session.actor, { kind: 'user', name: 'Ben', email: 'ben@c.test', role: 'branch_manager', branches: ['Branch-Two'] });
+  assert.equal(ben.session.workspace, C.id);
+  assert.equal((await call('GET', '/session', { ...as(ben.cookie), expect: 200 })).data.actor.name, 'Ben');
+  pass('admin creates finance, branch manager and admin accounts; duplicate email → EMAIL_TAKEN; sign-in by email and password');
+
+  const ownerRecord = (await call('POST', '/reconciliations', { tenant: C, form: uploadForm({ invoiceNumber: 'INV-3001' }), expect: 202 })).data;
+  await call('POST', '/reconciliations', { ...as(ben.cookie), form: uploadForm({ invoiceNumber: 'INV-3002' }), expect: 403, code: 'FORBIDDEN' });
+  const benForm = uploadForm({ invoiceNumber: 'INV-3003' });
+  benForm.set('branchId', 'branch-two');
+  const benRecord = (await call('POST', '/reconciliations', { ...as(ben.cookie), form: benForm, expect: 202 })).data;
+  const benAudit = (await call('POST', `/reconciliations/${benRecord.reconciliationId}/reconcile`, { ...as(ben.cookie), expect: 200 })).data;
+  const holdBody = (audit) => ({ expectedRevision: audit.revision, auditRunId: audit.auditRunId, decision: 'hold', reviewedBy: 'Somebody else', receiptConfirmed: true,
+    findingDecisions: audit.findings.map((f) => ({ type: f.type, productKey: f.productKey, status: 'needs_information' })) });
+  await call('POST', `/reconciliations/${benRecord.reconciliationId}/reviews`, { ...as(ben.cookie), body: holdBody(benAudit), expect: 403, code: 'FORBIDDEN' });
+  await call('POST', `/reconciliations/${benRecord.reconciliationId}/conversions`, { ...as(ben.cookie), body: { expectedRevision: benAudit.revision,
+    productKey: 'Cooking Oil 5L', fromUnit: 'CTN', toUnit: 'BTL', numerator: '4', denominator: '1' }, expect: 403, code: 'FORBIDDEN' });
+  await call('GET', `/reconciliations/${ownerRecord.reconciliationId}`, { ...as(ben.cookie), expect: 404, code: 'NOT_FOUND' });
+  assert.deepEqual((await call('GET', '/reconciliations', { ...as(ben.cookie), expect: 200 })).data.records.map((r) => r.id), [benRecord.reconciliationId]);
+  assert.ok((await call('GET', '/agents/runs', { ...as(ben.cookie), expect: 200 })).data.runs.every((r) => r.reconciliationId === benRecord.reconciliationId));
+  await call('GET', '/people', { ...as(ben.cookie), expect: 403, code: 'FORBIDDEN' });
+  pass('a branch manager checks deliveries for their branch only, cannot approve, hold, confirm conversions or manage people');
+
+  const fatimah = await signIn('fatimah@c.test', 'first-password-15');
+  const changed = (await call('PATCH', `/reconciliations/${benRecord.reconciliationId}/inputs`, { ...as(fatimah.cookie), body: { expectedRevision: benAudit.revision,
+    changes: [{ role: 'po', lineNumber: 1, field: 'rawName', value: 'Cooking Oil 5L' }] }, expect: 200 })).data;
+  const reAudit = (await call('POST', `/reconciliations/${benRecord.reconciliationId}/reconcile`, { ...as(fatimah.cookie), expect: 200 })).data;
+  const heldByFatimah = (await call('POST', `/reconciliations/${benRecord.reconciliationId}/reviews`, { ...as(fatimah.cookie), body: holdBody(reAudit), expect: 200 })).data;
+  assert.equal(heldByFatimah.review.reviewedBy, 'Fatimah Finance', 'the account name is recorded, not the typed one');
+  assert.match(heldByFatimah.review.reviewedByUserId, /^[0-9a-f-]{36}$/);
+  const saved = (await call('GET', `/reconciliations/${benRecord.reconciliationId}`, { ...as(fatimah.cookie), expect: 200 })).data;
+  assert.equal(saved.review.reviewedBy, 'Fatimah Finance');
+  assert.equal(saved.review.reviewedByUserId, heldByFatimah.review.reviewedByUserId);
+  assert.equal(saved.inputChanges.at(-1).changedBy, 'Fatimah Finance');
+  assert.ok(changed.revision > benAudit.revision);
+  pass('finance edits and holds; the record carries the account name and user id');
+
+  await call('POST', '/me/password', { ...as(fatimah.cookie), body: { currentPassword: 'wrong-current-pw', newPassword: 'a-brand-new-password' }, expect: 403, code: 'WRONG_PASSWORD' });
+  await call('POST', '/me/password', { ...as(fatimah.cookie), body: { currentPassword: 'first-password-15', newPassword: 'short' }, expect: 400, code: 'VALIDATION_ERROR' });
+  const otherSession = await signIn('fatimah@c.test', 'first-password-15');
+  await call('POST', '/me/password', { ...as(fatimah.cookie), body: { currentPassword: 'first-password-15', newPassword: 'a-brand-new-password' }, expect: 204 });
+  assert.equal((await call('GET', '/session', { ...as(fatimah.cookie), expect: 200 })).data.actor.name, 'Fatimah Finance', 'this session stays signed in');
+  await call('GET', '/reconciliations', { ...as(otherSession.cookie), expect: 401, code: 'UNAUTHENTICATED' });
+  await call('POST', '/me/password', { tenant: C, body: { currentPassword: 'x', newPassword: 'a-brand-new-password' }, expect: 409, code: 'NOT_A_PERSON' });
+  await signIn('fatimah@c.test', 'a-brand-new-password');
+  pass('changing your own password signs out your other sessions');
+
+  const benId = people.find((p) => p.name === 'Ben').id;
+  const adaId = people.find((p) => p.name === 'Ada Admin').id;
+  const ada = await signIn('ada@c.test', 'first-password-9');
+  await call('PATCH', '/people/' + adaId, { ...as(ada.cookie), body: { disabled: true }, expect: 409, code: 'SELF_CHANGE' });
+  await call('PATCH', '/people/' + adaId, { ...as(ada.cookie), body: { role: 'finance' }, expect: 409, code: 'SELF_CHANGE' });
+  await call('PATCH', '/people/' + benId, { ...as(ada.cookie), body: { role: 'branch_manager', branches: [] }, expect: 400, code: 'VALIDATION_ERROR' });
+  await call('PATCH', '/people/' + randomUUID(), { ...as(ada.cookie), body: { disabled: true }, expect: 404, code: 'NOT_FOUND' });
+  await call('PATCH', '/people/' + benId, { tenant: A, body: { disabled: true }, expect: 404, code: 'NOT_FOUND' });
+  const afterDisable = (await call('PATCH', '/people/' + benId, { ...as(ada.cookie), body: { disabled: true }, expect: 200 })).data.people;
+  assert.equal(afterDisable.find((p) => p.id === benId).disabled, true);
+  await call('GET', '/reconciliations', { ...as(ben.cookie), expect: 401, code: 'UNAUTHENTICATED' });
+  await signIn('ben@c.test', 'first-password-3', 401);
+  await call('PATCH', '/people/' + benId, { ...as(ada.cookie), body: { disabled: false, role: 'finance', password: 'reset-by-admin-1' }, expect: 200 });
+  const benAgain = await signIn('ben@c.test', 'reset-by-admin-1');
+  assert.deepEqual([benAgain.session.actor.role, benAgain.session.actor.branches], ['finance', null]);
+  assert.equal((await call('GET', `/reconciliations/${ownerRecord.reconciliationId}`, { ...as(benAgain.cookie), expect: 200 })).data.id, ownerRecord.reconciliationId);
+  await call('DELETE', '/session', { ...as(benAgain.cookie), expect: 204 });
+  await call('GET', '/reconciliations', { ...as(benAgain.cookie), expect: 401, code: 'UNAUTHENTICATED' });
+  pass('admins cannot lock themselves out; disabling signs a person out; re-enabling and a password reset work; sign-out ends the session');
+
+  for (let i = 0; i < 8; i += 1) await signIn('nobody@c.test', 'wrong-password-' + i, 401);
+  await call('POST', '/session', { body: { email: 'nobody@c.test', password: 'still-wrong-pw' }, expect: 429, code: 'TOO_MANY_ATTEMPTS' });
+  pass('eight wrong sign-ins for one email in 15 minutes → TOO_MANY_ATTEMPTS');
 
   const notExercised = [...documented].filter((route) => ![...exercised].map(normalise).includes(route));
   assert.deepEqual(notExercised, [], 'Documented operations this check did not call');
