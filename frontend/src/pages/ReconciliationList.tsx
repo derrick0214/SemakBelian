@@ -13,9 +13,9 @@ function why(r: SavedReconciliation) {
 }
 
 /** One purchase per row; the coloured tabs show which copies arrived. */
-export function Queue({ records, go }: { records: SavedReconciliation[]; go: (path: string) => void }) {
+export function Queue({ records, go, compact = false }: { records: SavedReconciliation[]; go: (path: string) => void; compact?: boolean }) {
   return (
-    <div className="ruled">
+    <div className={`ruled${compact ? ' compact' : ''}`}>
       {records.map((r) => (
         <button key={r.id} className="qrow" onClick={() => go('/r/' + r.id)}>
           <CopyTabs documents={r.documents} />

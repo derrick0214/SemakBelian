@@ -39,8 +39,9 @@ try {
   const applied = await migrate(database);
   if (applied.length) console.log('Applied database migrations: ' + applied.join(', '));
   for (const line of await migrateLegacyState(database)) console.log('Moved v1 workspace data to the business tables: ' + line);
-  // The demo workspace starts with one approved price, so the price comparison has a baseline.
-  if (demo) await seedBaselinePrice(database);
+  // The in-memory demo starts with one approved price, so the price comparison has a baseline.
+  // The demo on a database gets months of sample checks instead (demo.service.ts).
+  if (demo && !demoOnDatabase) await seedBaselinePrice(database);
 } catch (error) {
   await database.close().catch(() => undefined);
   throw error;
@@ -111,8 +112,7 @@ function startDemoUpkeep(base: string) {
       const due = await demoResetDue(database);
       if (due) await emptyDemo(database);
       if (due || await demoIsEmpty(database)) {
-        await seedBaselinePrice(database);
-        await seedSamples(base);
+        await seedSamples(base, database);
         console.log(due ? 'Reset the demo workspace and added the sample checks' : 'Added the sample checks to the empty demo workspace');
       }
     } catch (error) {

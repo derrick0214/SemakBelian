@@ -1,107 +1,92 @@
 import { useEffect, useState } from 'react';
-import { fetchAgentRuns, fetchPriceHistory, fetchSavedReconciliations, type AgentRun, type PriceHistoryResponse, type SavedReconciliation } from '../services/api';
+import { fetchDashboard, fetchSavedReconciliations, type DashboardData, type SavedReconciliation } from '../services/api';
 import { ErrorBox, money, needsYou, positive } from '../ui';
 import { Queue } from './ReconciliationList';
 import { canDecide, useActor } from '../session';
-import { runSummary } from '../agentText';
+import { Donut, monthName, TrendBars } from '../charts';
+import { AlertList } from '../alerts';
 import './pages.css';
 
-const AGENT_NAMES: Record<string, string> = { document: 'Document Agent', audit: 'Audit Agent', intelligence: 'Intelligence Agent' };
-
-function sum(values: Array<string | null>) {
-  // Two-decimal amounts summed in sen to stay exact.
-  const sen = values.reduce((total, v) => total + (v ? Math.round(Number(v) * 100) : 0), 0);
-  const s = String(Math.abs(sen)).padStart(3, '0');
-  return (sen < 0 ? '-' : '') + s.slice(0, -2) + '.' + s.slice(-2);
-}
+/** Category colours, validated together for colour-blind separation; status red, green and amber are kept for status. */
+const BREAKDOWN = {
+  quantity: { label: 'Short delivery', color: '#3E48C2' },
+  price: { label: 'Above PO price', color: '#00A88A' },
+  not_ordered: { label: 'Not on the PO', color: '#E0732B' },
+  duplicate: { label: 'Duplicate invoice', color: '#A33D8F' },
+} as const;
 
 export function Dashboard({ go }: { go: (path: string) => void }) {
   const decides = canDecide(useActor());
-  const [records, setRecords] = useState<SavedReconciliation[] | null>(null);
-  const [runs, setRuns] = useState<AgentRun[]>([]);
-  const [prices, setPrices] = useState<PriceHistoryResponse | null>(null);
+  const [query, setQuery] = useState<{ month?: string; branch?: string }>({});
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [waiting, setWaiting] = useState<SavedReconciliation[]>([]);
   const [error, setError] = useState('');
+  useEffect(() => { fetchDashboard(query).then(setData).catch((e: Error) => setError(e.message)); }, [query]);
   useEffect(() => {
-    fetchSavedReconciliations().then(setRecords).catch((e: Error) => setError(e.message));
-    fetchAgentRuns().then(setRuns).catch(() => undefined);
-    fetchPriceHistory().then(setPrices).catch(() => undefined);
-  }, []);
+    fetchSavedReconciliations().then((r) => setWaiting(r.filter((x) => needsYou(x.status, decides)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)))).catch(() => undefined);
+  }, [decides]);
   if (error) return <ErrorBox message={error} />;
-  if (!records) return <p className="soft">Loading…</p>;
+  if (!data) return <p className="soft">Loading…</p>;
 
-  const waiting = records.filter((r) => needsYou(r.status, decides)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const over = waiting.filter((r) => positive(r.netDifference)).length;
-  const differences = sum(records.filter((r) => positive(r.netDifference)).map((r) => r.netDifference));
-  const held = sum(records.filter((r) => r.status === 'on_hold' && positive(r.netDifference)).map((r) => r.netDifference));
-  const comparison = prices?.latestComparison;
-
+  const k = data.kpis;
+  const where = data.branch ? `the ${data.branch} branch` : 'all branches';
   return (
     <>
-      <div className="dash-top">
+      <div className="dash-head">
         <div>
-          <h1>{waiting.length === 0 ? 'Nothing is waiting for you' : !decides ? `${waiting.length} ${waiting.length === 1 ? 'delivery needs' : 'deliveries need'} your check` : waiting.length === 1 ? '1 invoice is waiting for your decision' : `${waiting.length} invoices are waiting for your decision`}</h1>
-          <p className="lede">
-            {waiting.length === 0 ? 'Every delivery you checked has been decided. Check a new delivery when the next invoice arrives.'
-              : waiting.length === 1 ? (over ? 'It asks for more than was ordered and delivered.' : 'It does not ask for more than was ordered and delivered, but it still needs your check.')
-              : `${over === 0 ? 'None of them asks' : over === 1 ? 'One of them asks' : `${over} of them ask`} for more than was ordered and delivered.`}
-          </p>
-          <div className="dash-go">
-            {waiting.length > 0
-              ? <button className="btn" onClick={() => go('/r/' + waiting[0].id)}>Review the oldest first</button>
-              : <button className="btn" onClick={() => go('/document')}>Check a delivery</button>}
-          </div>
+          <h1>Procurement overview</h1>
+          <p className="lede">{monthName(data.month, true)}, {where}.</p>
+        </div>
+        <div className="filters">
+          <label>Month
+            <select value={data.month} onChange={(e) => setQuery((q) => ({ ...q, month: e.target.value }))}>
+              {data.months.map((m) => <option key={m} value={m}>{monthName(m, true)}</option>)}
+            </select>
+          </label>
+          {data.branches.length > 1 && (
+            <label>Branch
+              <select value={data.branch ?? ''} onChange={(e) => setQuery((q) => ({ ...q, branch: e.target.value || undefined }))}>
+                <option value="">All branches</option>
+                {data.branches.map((b) => <option key={b} value={b}>{b}</option>)}
+              </select>
+            </label>
+          )}
         </div>
       </div>
 
-      <div className="two-cols">
-        <div>
+      <section className="ledger" aria-label="This month">
+        <div><span>Invoiced</span><b>{money(k.invoiced)}</b><small>Total of the invoices checked</small></div>
+        <div><span>Still to query</span><b className={positive(k.detected) ? 'red' : ''}>{money(k.detected)}</b><small>Differences not yet settled</small></div>
+        <div><span>Kept from being paid</span><b className={positive(k.prevented) ? 'green' : ''}>{money(k.prevented)}</b><small>Credit notes and invoices on hold</small></div>
+        <div><span>Could save</span><b>{money(k.potentialSavings)}</b><small>Estimate, at the lowest branch price</small></div>
+        <div><span>Invoices checked</span><b>{k.invoicesChecked}</b><small>Read and matched by the agents</small></div>
+        <div><span>Waiting for someone</span><b>{k.waiting}</b><small>{k.waiting ? <a href="#/audit">Open the list</a> : 'Nothing waiting'}</small></div>
+      </section>
+
+      <div className="dash-charts">
+        <section>
+          <h2>Invoiced per month</h2>
+          <TrendBars data={data.trend} selected={data.month} onSelect={(month) => data.months.includes(month) && setQuery((q) => ({ ...q, month }))} />
+        </section>
+        <section>
+          <h2>What the differences were</h2>
+          <Donut centre={{ label: 'To query', value: money(k.detected) }}
+            slices={data.breakdown.map((b) => ({ key: b.kind, label: BREAKDOWN[b.kind].label, amount: b.amount, color: BREAKDOWN[b.kind].color }))} />
+        </section>
+      </div>
+
+      <div className="dash-lists">
+        <section>
+          <h2>Alerts</h2>
+          <AlertList alerts={data.alerts} />
+        </section>
+        <section>
           <h2>Waiting for you</h2>
-          {waiting.length ? <Queue records={waiting.slice(0, 6)} go={go} /> : <p className="empty">No invoices are waiting.</p>}
-          {waiting.length > 6 && <a className="all-link" href="#/audit">See all {waiting.length} waiting</a>}
-        </div>
-
-        <div className="aside">
-          {records.length === 0 ? (
-            <section className="month"><h2>Your checks</h2><p className="soft small">Totals appear here after your first check.</p></section>
-          ) : (
-          <section className="month">
-              <h2>{records.length === 1 ? 'Your last check' : `Your last ${records.length} checks`}</h2>
-              <div className="ruled">
-                <div className="r"><span>Invoices checked</span><span>{records.length}</span></div>
-                <div className="r"><span>Invoiced</span><span>{money(sum(records.map((r) => r.invoiceTotal)))}</span></div>
-                <div className="r"><span>Did not match the PO or DO</span><span className="red">{money(differences)}</span></div>
-              </div>
-              <div className="r total"><span>Not paid because you held it</span><span>{money(held)}</span></div>
-            </section>
+          {waiting.length ? <Queue records={waiting.slice(0, 5)} go={go} compact /> : (
+            <p className="soft small">Nothing is waiting. <a href="#/document">Check a delivery</a></p>
           )}
-
-          <section>
-            <h2>Approved prices</h2>
-            {comparison?.status === 'ok' ? (
-              <div className="ruled"><div className="chg">
-                <div className="ct"><span>{comparison.productKey}</span><span className={Number(comparison.priceChangePct) > 0 ? 'red' : ''}>{Number(comparison.priceChangePct) > 0 ? '+' : ''}{comparison.priceChangePct}%</span></div>
-                <p>{comparison.supplierId}, {money(comparison.baselinePrice)} on {comparison.baselineDate} to {money(comparison.latestPrice)}.</p>
-              </div></div>
-            ) : <p className="soft small">{prices?.observations.length ? `${prices.observations.length} approved prices so far. A change shows here once a product has an earlier approved price to compare with.` : 'Approved invoices add their prices here.'}</p>}
-            <a className="all-link" href="#/intelligence">Prices and savings</a>
-          </section>
-
-          <section>
-            <h2>What the agents did</h2>
-            {runs.length ? (
-              <div className="today ruled">
-                {runs.slice(0, 4).map((r) => (
-                  <div key={r.taskId}>
-                    <time>{new Date(r.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
-                    <span>{runSummary(r)}
-                      <small>{AGENT_NAMES[r.taskType] ?? r.taskType}{r.status === 'failed' ? ', failed' : ''}</small></span>
-                  </div>
-                ))}
-              </div>
-            ) : <p className="soft small">Agent runs appear here after you check a delivery.</p>}
-            <a className="all-link" href="#/activity">Agent activity</a>
-          </section>
-        </div>
+          {waiting.length > 5 && <a className="all-link" href="#/audit">See all {waiting.length} waiting</a>}
+        </section>
       </div>
     </>
   );

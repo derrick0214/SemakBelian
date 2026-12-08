@@ -418,3 +418,27 @@ export async function changeOwnPassword(currentPassword: string, newPassword: st
   const res = await fetch(`${BASE}/me/password`, json('POST', { currentPassword, newPassword }));
   if (!res.ok) await handle(res);
 }
+
+// ── Dashboard ───────────────────────────────────────────────────────────────
+
+export type DashboardAlert =
+  | { kind: 'overcharge'; reconciliationId: string; at: string; supplierId: string; branchId: string; invoiceNumber: string | null; amount: string }
+  | { kind: 'duplicate'; reconciliationId: string; at: string; supplierId: string; branchId: string; invoiceNumber: string | null; amount: string; matches: string }
+  | { kind: 'price_rise'; at: string; supplierId: string; branchId: string; productKey: string; unit: string; from: string; to: string; changePct: string }
+  | { kind: 'branch_gap'; productKey: string; unit: string; lowBranchId: string; lowPrice: string; highBranchId: string; highPrice: string; gap: string };
+
+export interface DashboardData {
+  month: string;
+  months: string[];
+  branch: string | null;
+  branches: string[];
+  kpis: { invoiced: string; detected: string; prevented: string; potentialSavings: string; invoicesChecked: number; waiting: number };
+  trend: Array<{ month: string; invoiced: string; checks: number }>;
+  breakdown: Array<{ kind: 'quantity' | 'price' | 'not_ordered' | 'duplicate'; amount: string }>;
+  alerts: DashboardAlert[];
+}
+
+export async function fetchDashboard(query: { month?: string; branch?: string } = {}): Promise<DashboardData> {
+  const params = new URLSearchParams(Object.entries(query).filter(([, v]) => v) as Array<[string, string]>);
+  return handle(await fetch(`${BASE}/dashboard${params.size ? '?' + params : ''}`));
+}

@@ -554,6 +554,11 @@ try {
   assert.equal(dearer.estimatedSaving, (2 * Number(dearer.windowQuantity)).toFixed(2));
   assert.equal(oil.estimatedSaving, dearer.estimatedSaving);
   assert.deepEqual((await call('GET', '/intelligence/branch-prices', { tenant: C, expect: 200 })).data.comparisons, [], 'C has no approved prices');
+  const dash = (await call('GET', '/dashboard', { tenant: B, expect: 200 })).data;
+  assert.equal(dash.kpis.invoicesChecked, dash.trend.at(-1).checks);
+  assert.equal(dash.kpis.detected, dash.breakdown.reduce((s, b) => s + Number(b.amount), 0).toFixed(2));
+  assert.ok(dash.alerts.some((a) => a.kind === 'branch_gap' && a.lowBranchId === 'branch-two'));
+  assert.equal((await call('GET', '/dashboard?branch=branch-two', { tenant: B, expect: 200 })).data.kpis.invoicesChecked, 1);
   pass('branch prices: RM38 at branch two against RM40 at branch one gives an estimated saving; credit notes on approved invoices are counted separately');
 
   // Personal accounts and roles (workspace C, signed in by its workspace token as the owner)

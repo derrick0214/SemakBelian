@@ -45,6 +45,17 @@ export function looseInvoiceNumber(value: string) {
   return (value.toUpperCase().match(/[A-Z]+|\d+/g) ?? []).map((part) => (/^\d/.test(part) ? part.replace(/^0+(?=\d)/, '') : part)).join('|');
 }
 
+export interface DashboardCheck {
+  id: string;
+  createdAt: string;
+  status: StoredReconciliation['status'];
+  branchId: string;
+  supplierId: string;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  snapshot: StoredReconciliation['snapshot'];
+}
+
 export interface DuplicateWarning {
   reconciliationId: string;
   reason: 'same_number' | 'similar_number' | 'same_total_and_date';
@@ -195,6 +206,22 @@ export class Workspace {
     const r = rows[0];
     const fixed = (v: string | null) => (v === null ? '0.00' : Number(v).toFixed(2));
     return { creditNotes: { total: fixed(r.credit_total), invoices: Number(r.credit_count) }, onHold: { total: fixed(r.held_total), invoices: Number(r.held_count) } };
+  }
+
+  /** Every check the person may see, with the figures the dashboard sums (newest first, at most 2,000). */
+  async dashboardChecks(): Promise<DashboardCheck[]> {
+    const { rows } = await this.db.query<{ id: string; created_at: Date; status: StoredReconciliation['status']; branch_code: string; supplier_code: string;
+      invoice_number: string | null; invoice_date: string | null; snapshot: StoredReconciliation['snapshot'] }>(
+      `select r.reconciliation_id id, r.created_at, r.status, r.branch_code, r.supplier_code, d.document_number invoice_number,
+              d.document_date invoice_date, r.current_snapshot snapshot
+       from reconciliations r left join documents d on d.reconciliation_id = r.reconciliation_id and d.role = 'invoice'
+       where r.org_id = $1 and ($2::text[] is null or lower(r.branch_code) = any($2::text[]))
+       order by r.created_at desc, r.reconciliation_id limit 2000`,
+      [this.orgId, this.actor.branches?.map((b) => b.toLowerCase()) ?? null]);
+    return rows.map((r) => ({
+      id: r.id, createdAt: iso(r.created_at), status: r.status, branchId: r.branch_code, supplierId: r.supplier_code,
+      invoiceNumber: r.invoice_number, invoiceDate: r.invoice_date, snapshot: typeof r.snapshot === 'string' ? JSON.parse(r.snapshot) : r.snapshot,
+    }));
   }
 
   addTask(task: AgentTask) {

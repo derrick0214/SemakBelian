@@ -62,3 +62,22 @@ export function splitDeliverySample(invoiceNumber = 'INV-3001') {
       '1 Cooking Oil 5L 2 CTN RM40.00 RM80.00']),
   };
 }
+
+/**
+ * One purchase for the demo's history: PO, DO and invoice dated in a given month.
+ * date: { y, m } (month 1-12); oil: { po, invoice } unit prices; delivered / invoiced cartons of oil.
+ * Rice and sugar always match. Returns { po, do, invoice } PDFs.
+ */
+export function monthlySample({ y, m, branchCode, oil, delivered = 20, invoiced = 20 }) {
+  const mm = String(m).padStart(2, '0');
+  const yy = String(y);
+  const no = `${yy.slice(2)}${mm}${branchCode}`;
+  const header = (title, number, day, ref = true) => ['ABC SUPPLIES SDN BHD', title, `${number}${ref ? `   Ref: PO-${no}` : ''}   Date: ${day}/${mm}/${yy}`];
+  const money = (n) => 'RM' + n.toFixed(2);
+  const fixed = ['2 Rice 10kg 10 BAG RM25.00 RM250.00', '3 Sugar 1kg 5 PKT RM2.00 RM10.00'];
+  return {
+    po: syntheticPdf([...header('PURCHASE ORDER', `PO No: PO-${no}`, '05', false), `1 Cooking Oil 5L 20 CTN ${money(oil.po)} ${money(oil.po * 20)}`, ...fixed]),
+    do: syntheticPdf([...header('DELIVERY ORDER', `DO No: DO-${no}`, '07'), `1 Cooking Oil 5L ${delivered} CTN`, '2 Rice 10kg 10 BAG', '3 Sugar 1kg 5 PKT']),
+    invoice: syntheticPdf([...header('SUPPLIER INVOICE', `Invoice No: INV-${no}`, '09'), `1 Cooking Oil 5L ${invoiced} CTN ${money(oil.invoice)} ${money(oil.invoice * invoiced)}`, ...fixed]),
+  };
+}

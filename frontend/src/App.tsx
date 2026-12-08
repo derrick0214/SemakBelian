@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, fetchSavedReconciliations, signIn, type AiFeatures } from './services/api';
+import { ApiError, fetchDashboard, fetchSavedReconciliations, signIn, type AiFeatures, type DashboardAlert } from './services/api';
+import { AlertList } from './alerts';
 import { ActorContext, canDecide, ROLE_LABELS, type Actor, type Session } from './session';
 import { ErrorBox, needsYou } from './ui';
 import { Dashboard } from './pages/Dashboard';
@@ -175,14 +176,39 @@ function Shell({ session, onSignIn, onSignedOut }: { session: Session; onSignIn:
         <header className="topbar">
           <div className="ws"><b>{session.authRequired ? session.workspace : 'Demo workspace'}</b>
             {!session.authRequired && <span className="chip">Sample data, reset daily</span>}</div>
-          <div className="tools">
-            <a className="bell" href="#/audit" aria-label={waiting ? `${waiting} waiting for review` : 'Nothing waiting for review'}>
-              <BellIcon />{waiting > 0 && <span className="dot">{waiting}</span>}</a>
+          <div className="top-tools">
+            <Bell route={route} />
             <a className="avatar" href="#/settings" title={`${actor.name}, ${ROLE_LABELS[actor.role]}`} aria-label="Settings">{initials}</a>
           </div>
         </header>
         <main>{page}</main>
       </div>
+    </div>
+  );
+}
+
+/** The bell lists the dashboard's alerts; its number is how many there are. */
+function Bell({ route }: { route: string }) {
+  const [alerts, setAlerts] = useState<DashboardAlert[]>([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => { fetchDashboard().then((d) => setAlerts(d.alerts)).catch(() => undefined); setOpen(false); }, [route]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [open]);
+  return (
+    <div className="bell-wrap">
+      <button className="bell" aria-expanded={open} aria-controls="alerts-pop" aria-label={alerts.length ? `${alerts.length} alerts` : 'No alerts'} onClick={() => setOpen(!open)}>
+        <BellIcon />{alerts.length > 0 && <span className="dot">{alerts.length}</span>}
+      </button>
+      {open && (
+        <div id="alerts-pop" className="pop" role="dialog" aria-label="Alerts">
+          <div className="pop-head"><b>Alerts</b><button className="linkish" onClick={() => setOpen(false)}>Close</button></div>
+          <AlertList alerts={alerts} />
+        </div>
+      )}
     </div>
   );
 }

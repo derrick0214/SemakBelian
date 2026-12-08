@@ -51,25 +51,29 @@ try {
   assert.equal(signIn.status, 401, 'the demo takes no workspace token');
   pass('no sign-in; the visitor is the demo owner; workspace tokens are refused');
 
-  const samples = await settled(server.base, 3);
-  assert.deepEqual(samples.map((r) => [r.branchId, r.status, r.netDifference]).sort(), [
-    ['Sri Petaling', 'approved', '-36.00'], ['Subang', 'approved', '0.00'], ['Subang', 'finance_review', '180.00']].sort());
+  for (let i = 0; i < 240 && !/sample checks/.test(server.log()); i += 1) await wait(250);
+  const samples = await records(server.base);
+  assert.equal(samples.length, 14, 'five months of history (two a month) and four this month');
+  const dashboard = await get(server.base, '/dashboard');
+  assert.deepEqual(dashboard.trend.map((t) => t.checks), [2, 2, 2, 2, 2, 4]);
+  assert.ok(dashboard.alerts.some((a) => a.kind === 'duplicate'));
+  assert.ok(dashboard.alerts.some((a) => a.kind === 'overcharge' && a.amount === '180.00'));
   const prices = await get(server.base, '/intelligence/branch-prices');
   assert.equal(prices.results.creditNotes.total, '80.00');
   assert.ok(prices.comparisons.some((c) => c.productKey === 'Cooking Oil 5L' && c.lowestBranchId === 'Sri Petaling'));
-  pass('an empty demo is filled with three sample checks: RM180 to decide, a split delivery settled by a credit note, a cheaper branch');
+  pass('an empty demo is filled with sample checks: five months of history, RM180 to decide, a credit note, a cheaper branch and a resent invoice');
 
   const form = new FormData();
   for (const [role, name] of [['po', 'PO-1001.pdf'], ['do', 'DO-1001.pdf'], ['invoice', 'INV-1001.pdf']]) {
     form.set(role, new Blob([await readFile(new URL('./' + name, import.meta.url))], { type: 'application/pdf' }), name);
   }
   assert.equal((await fetch(server.base + '/reconciliations', { method: 'POST', body: form })).status, 202);
-  assert.equal((await records(server.base)).length, 4);
+  assert.equal((await records(server.base)).length, 15);
   await server.stop();
 
   server = await start();
   await wait(1500);
-  assert.equal((await records(server.base)).length, 4, 'a restart the same day keeps what visitors added');
+  assert.equal((await records(server.base)).length, 15, 'a restart the same day keeps what visitors added');
   pass('a restart the same day neither resets nor adds samples again');
   await server.stop();
 
@@ -80,7 +84,7 @@ try {
   server = await start();
   for (let i = 0; i < 120 && !/Reset the demo workspace/.test(server.log()); i += 1) await wait(250);
   const reset = await records(server.base);
-  assert.equal((await records(server.base)).length, 3, 'the visitor upload is gone after the reset');
+  assert.equal((await records(server.base)).length, 14, 'the visitor upload is gone after the reset');
   assert.ok(reset.every((r) => samples.every((s) => s.id !== r.id)), 'the samples are new records');
   assert.match(server.log(), /Reset the demo workspace/);
   const kept = await db.query(`select count(*)::int n from branches b join organizations o using (org_id) where o.org_key = 'verify-other'`);

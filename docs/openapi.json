@@ -1958,6 +1958,46 @@
           }
         }
       }
+    },
+    "/dashboard": {
+      "get": {
+        "operationId": "getDashboard",
+        "summary": "Figures for one month and branch, a six-month trend, what the differences were, and alerts",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A branch manager sees only their branches.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4072,6 +4112,343 @@
           "estimatedSaving": {
             "type": "string",
             "pattern": "^-?\\d+(\\.\\d+)?$"
+          }
+        }
+      },
+      "DashboardAlert": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "reconciliationId",
+              "at",
+              "supplierId",
+              "branchId",
+              "invoiceNumber",
+              "amount"
+            ],
+            "properties": {
+              "kind": {
+                "const": "overcharge"
+              },
+              "reconciliationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "supplierId": {
+                "type": "string"
+              },
+              "branchId": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "invoiceNumber": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "amount": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "reconciliationId",
+              "at",
+              "supplierId",
+              "branchId",
+              "invoiceNumber",
+              "amount",
+              "matches"
+            ],
+            "properties": {
+              "kind": {
+                "const": "duplicate"
+              },
+              "reconciliationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "supplierId": {
+                "type": "string"
+              },
+              "branchId": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "invoiceNumber": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "amount": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "matches": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "at",
+              "supplierId",
+              "branchId",
+              "productKey",
+              "unit",
+              "from",
+              "to",
+              "changePct"
+            ],
+            "properties": {
+              "kind": {
+                "const": "price_rise"
+              },
+              "supplierId": {
+                "type": "string"
+              },
+              "branchId": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "productKey": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "changePct": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "productKey",
+              "unit",
+              "lowBranchId",
+              "lowPrice",
+              "highBranchId",
+              "highPrice",
+              "gap"
+            ],
+            "properties": {
+              "kind": {
+                "const": "branch_gap"
+              },
+              "productKey": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "lowBranchId": {
+                "type": "string"
+              },
+              "lowPrice": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "highBranchId": {
+                "type": "string"
+              },
+              "highPrice": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "gap": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              }
+            }
+          }
+        ]
+      },
+      "Dashboard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "month",
+          "months",
+          "branch",
+          "branches",
+          "kpis",
+          "trend",
+          "breakdown",
+          "alerts"
+        ],
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}$",
+            "description": "The month shown, in Malaysia time: the one asked for, else the latest month with checks."
+          },
+          "months": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            },
+            "description": "Months with checks, newest first."
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kpis": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "invoiced",
+              "detected",
+              "prevented",
+              "potentialSavings",
+              "invoicesChecked",
+              "waiting"
+            ],
+            "properties": {
+              "invoiced": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Invoice totals of the month's checks."
+              },
+              "detected": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Still to query: the sum of breakdown."
+              },
+              "prevented": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Credit notes on approved invoices plus overcharges on invoices on hold."
+              },
+              "potentialSavings": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$",
+                "description": "Estimate: paying the lowest branch price over each product's last 90 days (GET /intelligence/branch-prices). Not money saved."
+              },
+              "invoicesChecked": {
+                "type": "integer"
+              },
+              "waiting": {
+                "type": "integer",
+                "description": "Checks waiting for someone: input review, finance review or a failed read."
+              }
+            }
+          },
+          "trend": {
+            "type": "array",
+            "minItems": 6,
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "month",
+                "invoiced",
+                "checks"
+              ],
+              "properties": {
+                "month": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}$"
+                },
+                "invoiced": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                },
+                "checks": {
+                  "type": "integer"
+                }
+              }
+            },
+            "description": "The six months ending with month, oldest first."
+          },
+          "breakdown": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "amount"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "quantity",
+                    "price",
+                    "not_ordered",
+                    "duplicate"
+                  ]
+                },
+                "amount": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                }
+              }
+            },
+            "description": "What the month's differences were, leaving out what a credit note settled. A likely duplicate invoice counts once, as its whole total."
+          },
+          "alerts": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "$ref": "#/components/schemas/DashboardAlert"
+            },
+            "description": "Likely duplicates, overcharges waiting for a decision, price rises in approved prices, and branch price gaps."
           }
         }
       }
