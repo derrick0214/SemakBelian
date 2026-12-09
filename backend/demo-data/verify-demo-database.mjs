@@ -99,7 +99,7 @@ try {
   server = await start();
   for (let i = 0; i < 240 && !/Reset the demo workspace/.test(server.log()); i += 1) await wait(250);
   assert.match(server.log(), /Reset the demo workspace/);
-  assert.equal((await db.query(`select value from app_state where key = 'demo.samples'`)).rows[0].value, '2');
+  assert.equal((await db.query(`select value from app_state where key = 'demo.samples'`)).rows[0].value, '3');
   pass('samples from an older version are replaced at the next start');
   console.log('Demo-on-database verification passed.');
 } finally {

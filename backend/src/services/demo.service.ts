@@ -16,7 +16,7 @@ export const DEMO_KEY = 'demo';
 const RESET_KEY = 'demo.last_reset';
 const SAMPLES_KEY = 'demo.samples';
 /** Raise when the sample checks change, so a deploy refills an existing demo at once instead of at the next 03:00. */
-export const SAMPLES_VERSION = '2';
+export const SAMPLES_VERSION = '3';
 /** 03:00 in Malaysia (UTC+8, no daylight saving) is 19:00 UTC the day before. */
 const RESET_HOUR_UTC = 19;
 
