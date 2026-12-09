@@ -90,9 +90,11 @@ export function CheckDelivery({ persistent, go }: { persistent: boolean; go: (pa
 
   const add = (list: FileList | null) => {
     if (!list) return;
+    // Copy now: the input is cleared right after, which empties a live FileList before React reads it.
+    const picked = Array.from(list);
     setFiles((prev) => {
       const next = [...prev];
-      for (const file of Array.from(list)) next.push({ file, role: guessRole(file.name, next.map((f) => f.role).filter(Boolean) as DocumentRole[]) });
+      for (const file of picked) next.push({ file, role: guessRole(file.name, next.map((f) => f.role).filter(Boolean) as DocumentRole[]) });
       return next;
     });
   };
