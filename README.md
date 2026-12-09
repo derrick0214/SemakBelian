@@ -2,7 +2,7 @@
 
 **SemakBelian** ("check the purchase" in Malay) helps Malaysian restaurants, cafés and other food and beverage businesses stop paying for goods they did not order or did not receive. It reads the purchase order, the signed delivery order and the supplier's invoice, matches them line by line, and shows finance exactly what to query before the invoice is paid. Three AI agents, built on the [ILMU API](https://docs.ilmu.ai) from YTL AI Labs, do the reading, checking and writing; fixed rules calculate every amount; finance makes the decision.
 
-- **Live demo:** https://semakbelian-submission.onrender.com/ (no sign-in; synthetic sample data, reset daily at 03:00 Malaysia time)
+- **Live demo:** https://semakbelian.onrender.com/ (no sign-in; synthetic sample data, reset daily at 03:00 Malaysia time)
 - **Demo video:** https://derrick0214.github.io/SemakBelian-Submission/
 - **Hackathon submission:** [SUBMISSION.md](SUBMISSION.md)
 

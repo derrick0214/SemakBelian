@@ -1,6 +1,6 @@
 # SemakBelian: hackathon submission
 
-**Live app:** https://semakbelian-submission.onrender.com/ (no sign-in; synthetic sample data, reset daily at 03:00 Malaysia time)
+**Live app:** https://semakbelian.onrender.com/ (no sign-in; synthetic sample data, reset daily at 03:00 Malaysia time)
 
 **Repository:** https://github.com/derrick0214/SemakBelian (development); submitted code: https://github.com/derrick0214/SemakBelian-Submission
 
